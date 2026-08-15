@@ -78,7 +78,7 @@ def test_split_packet_metadata_stays_with_its_evidence_unit() -> None:
 def test_table_row_group_keeps_footnote_with_its_row() -> None:
     old, new, alignments, candidates = table_fixture()
 
-    packets = build_packets(old, new, alignments, candidates, max_serialized_chars=6_500)
+    packets = build_packets(old, new, alignments, candidates, max_serialized_chars=8_000)
 
     assert len(packets) > 1
     for packet in packets:
@@ -89,6 +89,113 @@ def test_table_row_group_keeps_footnote_with_its_row() -> None:
                 continue
             if context.row_index in {1, 2}:
                 assert {"old-footnote", "new-footnote"} <= evidence_ids
+
+
+def test_shared_footnote_does_not_pull_unrelated_row_facts_into_packets() -> None:
+    old, new, alignments, candidates = table_fixture()
+
+    packets = build_packets(old, new, alignments, candidates, max_serialized_chars=8_000)
+
+    row_packet_facts: dict[int, set[str]] = {}
+    for packet in packets:
+        row_indexes = {
+            evidence.table_context.row_index
+            for evidence in packet.evidence
+            if evidence.table_context is not None
+        }
+        context = json.loads(packet.rubric.split("PACKET CONTEXT (JSON):", 1)[1])
+        facts = {fact["fact_id"]: fact for fact in context["structured_facts"]}
+        for row_index in row_indexes:
+            row_packet_facts[row_index] = set(facts)
+            assert {"old-footnote", "new-footnote"} <= {
+                item.evidence_id for item in packet.evidence
+            }
+            expected = {
+                f"old-row-{row_index}",
+                f"new-row-{row_index}",
+            }
+            assert expected <= set(facts)
+            assert set(facts) == expected
+            for fact in facts.values():
+                assert any(
+                    evidence_id in {"old-row", "old-other", "new-row", "new-other"}
+                    for evidence_id in fact["evidence_ids"]
+                )
+
+    assert row_packet_facts == {
+        1: {"old-row-1", "new-row-1"},
+        2: {"old-row-2", "new-row-2"},
+    }
+
+
+def test_malformed_response_repair_packet_is_bounded_and_keeps_context() -> None:
+    old, new, alignments, candidates = comparison_fixture()
+    packets = build_packets(old, new, alignments[:1], candidates[:1])
+    packet = packets[0]
+    initial = PacketResult(
+        packet_id=packet.packet_id,
+        complete=False,
+        findings=(),
+        error_code="malformed_inner_schema",
+        session_id="session-1",
+        stats={
+            "validation_errors": ["findings.0.materiality: field required"],
+            "raw_response": "x" * 100_001,
+        },
+    )
+    runner = FakeRunner(
+        [
+            initial,
+            initial.model_copy(update={"session_id": "session-2"}),
+        ]
+    )
+
+    batch = assess_packets(packets, runner)
+
+    repair_packet = runner.calls[1]
+    assert len(repair_packet.model_dump_json()) <= 40_000
+    assert "validation errors" in repair_packet.rubric.lower()
+    assert "materiality" in repair_packet.rubric
+    assert "truncat" in repair_packet.rubric.lower()
+    assert repair_packet.packet_id == packet.packet_id
+    assert repair_packet.candidates == packet.candidates
+    assert repair_packet.evidence == packet.evidence
+    assert repair_packet.response_schema == packet.response_schema
+    assert batch.complete is False
+
+
+def test_failed_repair_does_not_retain_raw_model_output_in_final_stats() -> None:
+    old, new, alignments, candidates = comparison_fixture()
+    packets = build_packets(old, new, alignments[:1], candidates[:1])
+    packet = packets[0]
+    initial = PacketResult(
+        packet_id=packet.packet_id,
+        complete=False,
+        findings=(),
+        error_code="malformed_inner_schema",
+        session_id="session-1",
+        stats={
+            "validation_errors": ["initial validation error"],
+            "raw_response": "initial-secret",
+        },
+    )
+    failed_repair = PacketResult(
+        packet_id=packet.packet_id,
+        complete=False,
+        findings=(),
+        error_code="malformed_inner_schema",
+        session_id="session-2",
+        stats={
+            "validation_errors": ["repair validation error"],
+            "raw_response": "second-secret-model-output",
+        },
+    )
+
+    batch = assess_packets(packets, FakeRunner([initial, failed_repair]))
+
+    assert "raw_response" not in batch.packets[0].stats
+    assert "second-secret-model-output" not in repr(batch)
+    assert batch.packets[0].stats["validation_errors"] == ["repair validation error"]
 
 
 def test_empty_evidence_alignment_is_retained_in_packet_coverage() -> None:
@@ -360,8 +467,40 @@ def table_fixture() -> tuple[
         1,
         tuple(item.evidence_id for item in new_evidence),
     )
-    old = inventory("old.pdf", SOURCE_OLD, (old_section,), (), old_evidence)
-    new = inventory("new.pdf", SOURCE_NEW, (new_section,), (), new_evidence)
+    old_facts = tuple(
+        BenefitFact(
+            fact_id=f"old-row-{row_index}",
+            section_id="old-medical",
+            label=f"Row {row_index}",
+            raw_value=value,
+            normalized_value=value,
+            value_type="currency",
+            context=f"row={row_index}",
+            evidence_ids=(row_evidence_id, "old-footnote"),
+        )
+        for row_index, (row_evidence_id, value) in enumerate(
+            (("old-row", "$500"), ("old-other", "$1,000")),
+            start=1,
+        )
+    )
+    new_facts = tuple(
+        BenefitFact(
+            fact_id=f"new-row-{row_index}",
+            section_id="new-medical",
+            label=f"Row {row_index}",
+            raw_value=value,
+            normalized_value=value,
+            value_type="currency",
+            context=f"row={row_index}",
+            evidence_ids=(row_evidence_id, "new-footnote"),
+        )
+        for row_index, (row_evidence_id, value) in enumerate(
+            (("new-row", "$600"), ("new-other", "$1,200")),
+            start=1,
+        )
+    )
+    old = inventory("old.pdf", SOURCE_OLD, (old_section,), (), old_evidence, old_facts)
+    new = inventory("new.pdf", SOURCE_NEW, (new_section,), (), new_evidence, new_facts)
     row_candidate = candidate("finding-row", "coverage", "$500", "$600", ("old-row",), ("new-row",))
     return (
         old,
@@ -396,19 +535,24 @@ def inventory(
     sections: tuple[BenefitSection, ...],
     fact_labels: tuple[str, ...],
     extra_evidence: tuple[EvidenceRef, ...] = (),
+    facts_override: tuple[BenefitFact, ...] | None = None,
 ) -> DocumentInventory:
-    facts = tuple(
-        BenefitFact(
-            fact_id=f"{filename}:{index}",
-            section_id=sections[0].section_id,
-            label=label,
-            raw_value=label,
-            normalized_value=label.lower(),
-            value_type="text",
-            context=f"section={sections[0].section_id}",
-            evidence_ids=(),
+    facts = (
+        facts_override
+        if facts_override is not None
+        else tuple(
+            BenefitFact(
+                fact_id=f"{filename}:{index}",
+                section_id=sections[0].section_id,
+                label=label,
+                raw_value=label,
+                normalized_value=label.lower(),
+                value_type="text",
+                context=f"section={sections[0].section_id}",
+                evidence_ids=(),
+            )
+            for index, label in enumerate(fact_labels)
         )
-        for index, label in enumerate(fact_labels)
     )
     max_page = max(section.page_end for section in sections)
     pages = tuple(
