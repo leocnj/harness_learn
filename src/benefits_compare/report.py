@@ -106,7 +106,7 @@ _MODEL_CONTEXT_KEYS = {
 }
 _CREDENTIAL_PATTERNS = (
     re.compile(
-        r"(?i)\b(?:[a-z0-9]+[_-])?api[_\s-]*key\s*[:=]\s*"
+        r"(?i)\b(?:[a-z0-9]+[_-])*api[_\s-]*key\s*[:=]\s*"
         r"[^,;\s]+"
     ),
     re.compile(
@@ -114,6 +114,9 @@ _CREDENTIAL_PATTERNS = (
         r"(?:bearer\s+)?[^,;\s]+"
     ),
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
+    re.compile(
+        r"(?i)\bclient[_\s-]*(?:secret|credentials?)\s*[:=]\s*[^;\n]*"
+    ),
     re.compile(
         r"(?i)\b(?:password|secret|authorization|cookie|cookies|"
         r"credential|credentials)\s*[:=]\s*[^;\n]*"
