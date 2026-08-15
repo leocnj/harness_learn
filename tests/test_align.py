@@ -106,6 +106,49 @@ def test_symmetric_two_by_two_ambiguity_survives_greedy_consumption() -> None:
     ]
 
 
+def test_new_side_ambiguity_survives_when_competing_old_candidate_is_consumed() -> None:
+    old = inventory(
+        "old.pdf",
+        section(
+            "old-a",
+            "Counseling Specialty Support",
+            page=4,
+            facts=("Counseling",),
+            entities=("SupportCo",),
+        ),
+        section(
+            "old-b",
+            "Counseling Support",
+            page=5,
+            facts=("Counseling",),
+        ),
+    )
+    new = inventory(
+        "new.pdf",
+        section(
+            "new-a",
+            "Counseling Specialty Support",
+            page=10,
+            facts=("Counseling",),
+            entities=("SupportCo",),
+        ),
+        section(
+            "new-b",
+            "Counseling Support",
+            page=11,
+            facts=("Counseling",),
+            entities=("SupportCo",),
+        ),
+    )
+
+    alignments = align_inventories(old, new)
+
+    assert [(item.status, item.old_section_id, item.new_section_id) for item in alignments] == [
+        (AlignmentStatus.MATCHED, "old-a", "new-a"),
+        (AlignmentStatus.AMBIGUOUS, "old-b", "new-b"),
+    ]
+
+
 def test_missing_entities_and_nonoverlapping_fact_labels_do_not_inflate_scores() -> None:
     old = inventory(
         "old.pdf",

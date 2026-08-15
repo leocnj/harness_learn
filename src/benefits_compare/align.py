@@ -73,6 +73,10 @@ def align_inventories(old: DocumentInventory, new: DocumentInventory) -> list[Se
         section_id: _top_two_margin(candidates)
         for section_id, candidates in candidates_by_old.items()
     }
+    original_new_margin = {
+        section_id: _top_two_margin(candidates)
+        for section_id, candidates in candidates_by_new.items()
+    }
 
     remaining_old = {section.section_id for section in old.sections}
     remaining_new = {section.section_id for section in new.sections}
@@ -93,6 +97,7 @@ def align_inventories(old: DocumentInventory, new: DocumentInventory) -> list[Se
             candidates_by_old=candidates_by_old,
             candidates_by_new=candidates_by_new,
             original_old_margin=original_old_margin,
+            original_new_margin=original_new_margin,
         )
         status = AlignmentStatus.AMBIGUOUS if margin < SETTINGS.ambiguity_margin else AlignmentStatus.MATCHED
         alignments.append(
@@ -200,6 +205,7 @@ def _ambiguity_margin(
     candidates_by_old: dict[str, list[dict[str, object]]],
     candidates_by_new: dict[str, list[dict[str, object]]],
     original_old_margin: dict[str, float],
+    original_new_margin: dict[str, float],
 ) -> float:
     selected_score = selected["score"]
     old_section_id = selected["old_section"].section_id
@@ -221,7 +227,14 @@ def _ambiguity_margin(
             alternatives.append(candidate["score"])
 
     live_margin = 1.0 if not alternatives else round(selected_score - max(alternatives), 6)
-    return round(min(live_margin, original_old_margin.get(old_section_id, 1.0)), 6)
+    return round(
+        min(
+            live_margin,
+            original_old_margin.get(old_section_id, 1.0),
+            original_new_margin.get(new_section_id, 1.0),
+        ),
+        6,
+    )
 
 
 def _top_two_margin(candidates: list[dict[str, object]]) -> float:
