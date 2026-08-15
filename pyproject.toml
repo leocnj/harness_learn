@@ -30,6 +30,7 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+extend-exclude = ["docs/superpowers/plans/2026-08-15-benefits-booklet-comparison-harness.md"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/benefits_compare"]
