@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 from benefits_compare.assess import assess_packets, build_packets
@@ -55,6 +56,25 @@ def test_oversized_section_splits_on_subsection_boundary() -> None:
     assert all(packet.top_level_section == "coverage" for packet in packets)
 
 
+def test_split_packet_metadata_stays_with_its_evidence_unit() -> None:
+    old, new, alignments, candidates = oversized_medical_fixture()
+
+    packets = build_packets(old, new, alignments, candidates, max_serialized_chars=40_000)
+
+    for packet in packets:
+        evidence_ids = {item.evidence_id for item in packet.evidence}
+        context = packet.rubric.split("PACKET CONTEXT (JSON):", 1)[1]
+        packet_context = json.loads(context)
+        assert set(packet_context["evidence_dictionary"]) == evidence_ids
+        for section in packet_context["structured_sections"]:
+            assert set(section["evidence_ids"]) <= evidence_ids
+            assert set(section["fact_ids"]) <= {
+                fact["fact_id"] for fact in packet_context["structured_facts"]
+            }
+        for fact in packet_context["structured_facts"]:
+            assert set(fact["evidence_ids"]) <= evidence_ids
+
+
 def test_table_row_group_keeps_footnote_with_its_row() -> None:
     old, new, alignments, candidates = table_fixture()
 
@@ -65,8 +85,59 @@ def test_table_row_group_keeps_footnote_with_its_row() -> None:
         evidence_ids = {evidence.evidence_id for evidence in packet.evidence}
         for evidence in packet.evidence:
             context = evidence.table_context
-            if context is not None and context.row_index == 1:
-                assert "old-footnote" in evidence_ids or "new-footnote" in evidence_ids
+            if context is None:
+                continue
+            if context.row_index in {1, 2}:
+                assert {"old-footnote", "new-footnote"} <= evidence_ids
+
+
+def test_empty_evidence_alignment_is_retained_in_packet_coverage() -> None:
+    old = inventory(
+        "old.pdf",
+        SOURCE_OLD,
+        (section("old-empty", "Medical Benefits", "coverage", 1, ()),),
+        (),
+    )
+    new = inventory(
+        "new.pdf",
+        SOURCE_NEW,
+        (section("new-empty", "Medical Benefits", "coverage", 1, ()),),
+        (),
+    )
+
+    packets = build_packets(
+        old,
+        new,
+        (alignment("a-empty", "old-empty", "new-empty", ("medical",)),),
+        (),
+    )
+
+    assert [packet.alignment_ids for packet in packets] == [("a-empty",)]
+
+
+def test_aligned_sections_are_not_coalesced_into_one_packet() -> None:
+    old, new, alignments, candidates = comparison_fixture()
+    old = old.model_copy(
+        update={
+            "sections": tuple(
+                section.model_copy(update={"category": "coverage"}) for section in old.sections
+            )
+        }
+    )
+    new = new.model_copy(
+        update={
+            "sections": tuple(
+                section.model_copy(update={"category": "coverage"}) for section in new.sections
+            )
+        }
+    )
+    candidates = tuple(
+        candidate.model_copy(update={"benefit_category": "coverage"}) for candidate in candidates
+    )
+
+    packets = build_packets(old, new, alignments, candidates)
+
+    assert [packet.alignment_ids for packet in packets] == [("a-medical",), ("a-fsa",)]
 
 
 def test_candidate_ordering_is_stable() -> None:
@@ -102,7 +173,7 @@ def test_invalid_inner_schema_gets_one_repair_attempt() -> None:
     old, new, alignments, candidates = comparison_fixture()
     packets = build_packets(old, new, alignments[:1], candidates[:1])
     packet = packets[0]
-    repaired_finding = assessed(candidates[0], packet.packet_id + ":repair")
+    repaired_finding = assessed(candidates[0], packet.packet_id)
     runner = FakeRunner(
         [
             PacketResult(
@@ -117,7 +188,7 @@ def test_invalid_inner_schema_gets_one_repair_attempt() -> None:
                 },
             ),
             PacketResult(
-                packet_id=packet.packet_id + ":repair",
+                packet_id=packet.packet_id,
                 complete=True,
                 findings=(repaired_finding,),
                 error_code=None,
@@ -131,7 +202,7 @@ def test_invalid_inner_schema_gets_one_repair_attempt() -> None:
 
     assert len(runner.calls) == 2
     repair_packet = runner.calls[1]
-    assert repair_packet.packet_id.endswith(":repair")
+    assert repair_packet.packet_id == packet.packet_id
     assert "validation errors" in repair_packet.rubric.lower()
     assert "materiality" in repair_packet.rubric
     assert "oops" in repair_packet.rubric
@@ -139,7 +210,8 @@ def test_invalid_inner_schema_gets_one_repair_attempt() -> None:
     assert repair_packet.evidence == packet.evidence
     assert batch.complete is True
     assert batch.packets[0].packet_id == packet.packet_id
-    assert batch.findings[0].model_packet_ids == (packet.packet_id + ":repair",)
+    assert batch.findings[0].model_packet_ids == (packet.packet_id,)
+    assert batch.packets[0].warnings == ("schema_repair_attempted",)
 
 
 def test_repeated_invalid_schema_marks_packet_incomplete_after_one_repair() -> None:
@@ -157,9 +229,7 @@ def test_repeated_invalid_schema_marks_packet_incomplete_after_one_repair() -> N
     runner = FakeRunner(
         [
             invalid,
-            invalid.model_copy(
-                update={"packet_id": packet.packet_id + ":repair", "session_id": "session-2"}
-            ),
+            invalid.model_copy(update={"packet_id": packet.packet_id, "session_id": "session-2"}),
         ]
     )
 
@@ -267,14 +337,14 @@ def table_fixture() -> tuple[
     tuple[CandidateFinding, ...],
 ]:
     old_evidence = (
-        evidence("old-row", SOURCE_OLD, "$500", 1, table_id="medical", row_index=1),
-        evidence("old-footnote", SOURCE_OLD, "1 Prior authorization required", 1),
-        evidence("old-other", SOURCE_OLD, "$1,000", 1, table_id="medical", row_index=2),
+        evidence("old-row", SOURCE_OLD, "$500 [1]", 1, table_id="medical", row_index=1),
+        evidence("old-footnote", SOURCE_OLD, "1 Shared qualifier", 1),
+        evidence("old-other", SOURCE_OLD, "$1,000 [1]", 1, table_id="medical", row_index=2),
     )
     new_evidence = (
-        evidence("new-row", SOURCE_NEW, "$600", 1, table_id="medical", row_index=1),
-        evidence("new-footnote", SOURCE_NEW, "1 Prior authorization required", 1),
-        evidence("new-other", SOURCE_NEW, "$1,200", 1, table_id="medical", row_index=2),
+        evidence("new-row", SOURCE_NEW, "$600 [1]", 1, table_id="medical", row_index=1),
+        evidence("new-footnote", SOURCE_NEW, "1 Shared qualifier", 1),
+        evidence("new-other", SOURCE_NEW, "$1,200 [1]", 1, table_id="medical", row_index=2),
     )
     old_section = section(
         "old-medical",

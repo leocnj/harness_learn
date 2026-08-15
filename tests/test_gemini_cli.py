@@ -290,6 +290,32 @@ def test_malformed_inner_json_is_incomplete() -> None:
     assert result.error_code == "malformed_inner_json"
 
 
+def test_malformed_inner_schema_preserves_repair_diagnostics() -> None:
+    invalid_response = json.dumps(
+        {
+            "packet_id": "p1",
+            "findings": [{"finding_id": "missing-required-fields"}],
+        }
+    )
+    fake_process = ReadyProcess(
+        json.dumps(
+            {
+                "session_id": "00000000-0000-4000-8000-000000000005",
+                "response": invalid_response,
+                "stats": {"models": {}},
+            }
+        )
+    )
+
+    result = prepared_runner(fake_process).run(packet("p1"))
+
+    assert result.complete is False
+    assert result.error_code == "malformed_inner_schema"
+    assert result.stats["raw_response"] == invalid_response
+    assert result.stats["validation_errors"]
+    assert "materiality" in repr(result.stats["validation_errors"])
+
+
 def test_model_mismatch_fails_closed_without_invocation() -> None:
     fake_process = ReadyProcess(success_envelope())
     mismatched = replace(settings(), gemini_model="gemini-2.5-pro")

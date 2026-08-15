@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from packaging.version import InvalidVersion, Version
+from pydantic import ValidationError
 
 from benefits_compare.contracts import (
     AssessedFinding,
@@ -527,15 +528,33 @@ def _packet_result_from_process(
             "malformed_inner_schema",
             warnings=warnings,
             session_id=session_id,
+            stats=_schema_failure_stats(
+                outer,
+                response,
+                [{"loc": ["findings"], "msg": "Expected a JSON array.", "type": "list_type"}],
+            ),
         )
     try:
         findings = tuple(AssessedFinding.model_validate(item) for item in raw_findings)
-    except (TypeError, ValueError):
+    except ValidationError as exc:
         return _packet_failure(
             packet.packet_id,
             "malformed_inner_schema",
             warnings=warnings,
             session_id=session_id,
+            stats=_schema_failure_stats(outer, response, _normalized_validation_errors(exc)),
+        )
+    except (TypeError, ValueError) as exc:
+        return _packet_failure(
+            packet.packet_id,
+            "malformed_inner_schema",
+            warnings=warnings,
+            session_id=session_id,
+            stats=_schema_failure_stats(
+                outer,
+                response,
+                [{"loc": ["findings"], "msg": str(exc) or "Invalid finding.", "type": "value_error"}],
+            ),
         )
     stats = outer.get("stats", {})
     return PacketResult(
@@ -555,6 +574,7 @@ def _packet_failure(
     *,
     warnings: tuple[str, ...] = (),
     session_id: str | None = None,
+    stats: dict[str, Any] | None = None,
 ) -> PacketResult:
     return PacketResult(
         packet_id=packet_id,
@@ -563,8 +583,24 @@ def _packet_failure(
         error_code=error_code,
         warnings=warnings,
         session_id=session_id,
-        stats={},
+        stats={} if stats is None else stats,
     )
+
+
+def _schema_failure_stats(
+    outer: dict[str, Any],
+    raw_response: str,
+    validation_errors: list[dict[str, Any]],
+) -> dict[str, Any]:
+    stats = outer.get("stats", {})
+    normalized = dict(stats) if isinstance(stats, dict) else {}
+    normalized["validation_errors"] = validation_errors
+    normalized["raw_response"] = raw_response
+    return normalized
+
+
+def _normalized_validation_errors(exc: ValidationError) -> list[dict[str, Any]]:
+    return json.loads(json.dumps(exc.errors(), default=str))
 
 
 def _preflight_failure(
