@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections import Counter
+
+from benefits_compare.align import align_inventories
 from benefits_compare.contracts import (
     AlignmentStatus,
     BenefitFact,
@@ -9,7 +12,6 @@ from benefits_compare.contracts import (
     ExtractionStatus,
     PageArtifact,
 )
-from benefits_compare.align import align_inventories
 
 SOURCE_SHA = "b" * 64
 
@@ -22,6 +24,7 @@ def test_renamed_and_moved_sections_align_without_page_penalty() -> None:
             "Prescription Drug Coverage",
             page=9,
             facts=("MaxorPlus",),
+            entities=("MaxorPlus",),
         ),
     )
     new = inventory(
@@ -31,6 +34,7 @@ def test_renamed_and_moved_sections_align_without_page_penalty() -> None:
             "Pharmacy Benefits",
             page=15,
             facts=("VytlOne", "pharmacy"),
+            entities=("MaxorPlus",),
         ),
     )
 
@@ -82,6 +86,73 @@ def test_ambiguous_top_candidates_are_not_forced_and_choose_stable_ids() -> None
     ]
 
 
+def test_symmetric_two_by_two_ambiguity_survives_greedy_consumption() -> None:
+    old = inventory(
+        "old.pdf",
+        section("old-a", "Employee Assistance Program", page=4, facts=("counseling",), entities=("SupportCo",)),
+        section("old-b", "Employee Assistance Program", page=5, facts=("counseling",), entities=("SupportCo",)),
+    )
+    new = inventory(
+        "new.pdf",
+        section("new-a", "Employee Assistance Program", page=10, facts=("counseling",), entities=("SupportCo",)),
+        section("new-b", "Employee Assistance Program", page=11, facts=("counseling",), entities=("SupportCo",)),
+    )
+
+    alignments = align_inventories(old, new)
+
+    assert [(item.status, item.old_section_id, item.new_section_id) for item in alignments] == [
+        (AlignmentStatus.AMBIGUOUS, "old-a", "new-a"),
+        (AlignmentStatus.AMBIGUOUS, "old-b", "new-b"),
+    ]
+
+
+def test_missing_entities_and_nonoverlapping_fact_labels_do_not_inflate_scores() -> None:
+    old = inventory(
+        "old.pdf",
+        section("old-medical", "Medical Benefits", page=2, facts=("Deductible",)),
+    )
+    new = inventory(
+        "new.pdf",
+        section("new-medical", "Medical Benefits", page=7, facts=("Outpatient Surgery",)),
+    )
+
+    alignments = align_inventories(old, new)
+
+    assert [item.status for item in alignments] == [
+        AlignmentStatus.OLD_ONLY,
+        AlignmentStatus.NEW_ONLY,
+    ]
+
+
+def test_entity_and_fact_label_signals_can_push_renamed_sections_over_threshold() -> None:
+    old = inventory(
+        "old.pdf",
+        section(
+            "old-navigation",
+            "Navigation Support",
+            page=6,
+            facts=("Specialty Gastroenterology",),
+            entities=("Oshi Health",),
+        ),
+    )
+    new = inventory(
+        "new.pdf",
+        section(
+            "new-navigation",
+            "Care Navigation",
+            page=13,
+            facts=("Specialty Gastroenterology",),
+            entities=("Oshi Health",),
+        ),
+    )
+
+    [match] = align_inventories(old, new)
+
+    assert match.status is AlignmentStatus.MATCHED
+    assert "entities=1.000" in match.signals
+    assert "labels=1.000" in match.signals
+
+
 def test_unmatched_sections_receive_one_disposition_each_with_absence_terms() -> None:
     old = inventory(
         "old.pdf",
@@ -114,15 +185,21 @@ def test_unmatched_sections_receive_one_disposition_each_with_absence_terms() ->
     assert by_status[AlignmentStatus.NEW_ONLY].new_section_id == "new-vision"
     assert by_status[AlignmentStatus.OLD_ONLY].absence_search_terms == (
         "Dental Benefits",
-        "dental benefits",
-        "coverage",
+        "dental",
+        "medical",
+        "prescription",
+        "pharmacy",
+        "vision",
         "DentalCo",
         "orthodontia",
     )
     assert by_status[AlignmentStatus.NEW_ONLY].absence_search_terms == (
         "Vision Benefits",
-        "vision benefits",
-        "coverage",
+        "vision",
+        "medical",
+        "prescription",
+        "pharmacy",
+        "dental",
         "VisionCo",
         "frames",
     )
@@ -150,7 +227,27 @@ def test_page_movement_does_not_reduce_identical_section_scores() -> None:
     assert far_match.score == near_match.score
 
 
-def test_low_signal_sections_stay_unmatched_instead_of_claiming_full_coverage() -> None:
+def test_each_old_and_new_section_id_appears_exactly_once_across_alignments() -> None:
+    old = inventory(
+        "old.pdf",
+        section("old-medical", "Medical Benefits", page=2, facts=("Deductible",), entities=("Aetna",)),
+        section("old-dental", "Dental Benefits", page=5, facts=("Orthodontia",), entities=("DentalCo",)),
+    )
+    new = inventory(
+        "new.pdf",
+        section("new-medical", "Medical Benefits", page=9, facts=("Deductible",), entities=("Aetna",)),
+        section("new-vision", "Vision Benefits", page=11, facts=("Frames",), entities=("VisionCo",)),
+    )
+
+    alignments = align_inventories(old, new)
+    old_counts = Counter(item.old_section_id for item in alignments if item.old_section_id is not None)
+    new_counts = Counter(item.new_section_id for item in alignments if item.new_section_id is not None)
+
+    assert old_counts == Counter({"old-medical": 1, "old-dental": 1})
+    assert new_counts == Counter({"new-medical": 1, "new-vision": 1})
+
+
+def test_benefit_bearing_gaps_do_not_claim_complete_alignment_coverage() -> None:
     old = inventory(
         "old.pdf",
         section("old-funding", "Commuter Reimbursement", page=5, category="funding", facts=("transit",)),
@@ -166,6 +263,7 @@ def test_low_signal_sections_stay_unmatched_instead_of_claiming_full_coverage() 
         AlignmentStatus.OLD_ONLY,
         AlignmentStatus.NEW_ONLY,
     ]
+    assert not any(item.status in {AlignmentStatus.MATCHED, AlignmentStatus.AMBIGUOUS} for item in alignments)
 
 
 def inventory(source_filename: str, *sections: BenefitSection) -> DocumentInventory:
