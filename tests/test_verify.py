@@ -462,6 +462,176 @@ def test_table_evidence_requires_exact_population_context() -> None:
     assert result.complete is False
 
 
+def test_table_evidence_rejects_team_member_claim_for_spouse_population() -> None:
+    old, new = paired_inventory(
+        old_excerpt="$500",
+        new_excerpt="$600",
+        table_context=TableContext(
+            table_id="medical-premium",
+            row_index=1,
+            column_index=1,
+            row_labels=("Premium",),
+            column_labels=("PPO 1250 In-Network Spouse Only",),
+        ),
+    )
+    finding = assessed_finding(
+        finding_id="finding-team-member",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        affected_population="PPO 1250, in-network, team member only",
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert any(issue.code == "incomplete_table_context" for issue in result.issues)
+    assert result.complete is False
+
+
+def test_generic_hdhp_plan_label_uses_matching_fact_context() -> None:
+    old, new = paired_inventory(
+        old_excerpt="$500",
+        new_excerpt="$600",
+        table_context=TableContext(
+            table_id="medical-premium",
+            row_index=1,
+            column_index=1,
+            row_labels=("Premium",),
+            column_labels=("HDHP In-Network Employee Only",),
+        ),
+    )
+    context = "plan=HDHP 1500 | provision=premium | network=in-network | population=employee only"
+    old = old.model_copy(update={"facts": (old.facts[0].model_copy(update={"context": context}),)})
+    new = new.model_copy(update={"facts": (new.facts[0].model_copy(update={"context": context}),)})
+    finding = assessed_finding(
+        finding_id="finding-hdhp",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        affected_population="HDHP 1500, in-network, employee only",
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == (finding,)
+    assert result.issues == ()
+    assert result.complete is True
+
+
+def test_generic_hsa_plan_label_uses_matching_fact_context() -> None:
+    old, new = paired_inventory(
+        old_excerpt="$500",
+        new_excerpt="$600",
+        table_context=TableContext(
+            table_id="medical-premium",
+            row_index=1,
+            column_index=1,
+            row_labels=("Premium",),
+            column_labels=("HSA In-Network Employee Only",),
+        ),
+    )
+    context = "plan=HSA 1500 | provision=premium | network=in-network | population=employee only"
+    old = old.model_copy(update={"facts": (old.facts[0].model_copy(update={"context": context}),)})
+    new = new.model_copy(update={"facts": (new.facts[0].model_copy(update={"context": context}),)})
+    finding = assessed_finding(
+        finding_id="finding-hsa",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        affected_population="HSA 1500, in-network, employee only",
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == (finding,)
+    assert result.issues == ()
+    assert result.complete is True
+
+
+def test_generic_plan_value_mismatch_is_rejected() -> None:
+    old, new = paired_inventory(
+        old_excerpt="$500",
+        new_excerpt="$600",
+        table_context=TableContext(
+            table_id="medical-premium",
+            row_index=1,
+            column_index=1,
+            row_labels=("Premium",),
+            column_labels=("HDHP In-Network Employee Only",),
+        ),
+    )
+    context = "plan=HDHP 1500 | provision=premium | network=in-network | population=employee only"
+    old = old.model_copy(update={"facts": (old.facts[0].model_copy(update={"context": context}),)})
+    new = new.model_copy(update={"facts": (new.facts[0].model_copy(update={"context": context}),)})
+    finding = assessed_finding(
+        finding_id="finding-hdhp-mismatch",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        affected_population="HDHP 2250, in-network, employee only",
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert any(issue.code == "incomplete_table_context" for issue in result.issues)
+    assert result.complete is False
+
+
+def test_table_fact_cannot_be_supported_by_shared_footnote_alone() -> None:
+    table_context = TableContext(
+        table_id="medical-premium",
+        row_index=1,
+        column_index=1,
+        row_labels=("Premium",),
+        column_labels=("PPO 1250 In-Network Employee Only",),
+    )
+    old, new = paired_inventory(
+        old_excerpt="$500",
+        new_excerpt="$600",
+        table_context=table_context,
+    )
+    old_footnote = evidence("old-footnote", OLD_SHA, "[1] after deductible", None)
+    new_footnote = evidence("new-footnote", NEW_SHA, "[1] after deductible", None)
+    old = old.model_copy(
+        update={
+            "facts": (old.facts[0].model_copy(update={"evidence_ids": ("old-cell", "old-footnote")}),),
+            "evidence": (*old.evidence, old_footnote),
+        }
+    )
+    new = new.model_copy(
+        update={
+            "facts": (new.facts[0].model_copy(update={"evidence_ids": ("new-cell", "new-footnote")}),),
+            "evidence": (*new.evidence, new_footnote),
+        }
+    )
+    finding = assessed_finding(
+        finding_id="finding-footnote-only",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-footnote",),
+        new_evidence_ids=("new-footnote",),
+        affected_population="PPO 1250, in-network, employee only",
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert any(issue.code == "unsupported_old_value" for issue in result.issues)
+    assert any(issue.code == "unsupported_new_value" for issue in result.issues)
+    assert result.complete is False
+
+
 def test_failed_packet_forces_incomplete() -> None:
     old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
     result = verify_findings(
@@ -580,6 +750,44 @@ def test_omitted_deterministic_candidate_forces_incomplete_and_is_ledgered() -> 
     assert len(result.coverage.candidate_ids) == 2
     assert len(set(result.coverage.candidate_ids) - set(result.coverage.assessed_candidate_ids)) == 1
     assert any(issue.code == "missing_candidate_coverage" for issue in result.issues)
+
+
+def test_one_assessment_cannot_cover_two_distinct_candidates() -> None:
+    old, new = paired_two_fact_inventory()
+    finding = assessed_finding(
+        finding_id="finding-collision",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell", "old-cell-2"),
+        new_evidence_ids=("new-cell", "new-cell-2"),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.complete is False
+    assert len(result.coverage.candidate_ids) == 2
+    assert len(result.coverage.assessed_candidate_ids) == 1
+    assert any(issue.code == "missing_candidate_coverage" for issue in result.issues)
+
+
+def test_subset_of_candidate_evidence_can_cover_one_candidate() -> None:
+    old, new = paired_subset_evidence_inventory()
+    finding = assessed_finding(
+        finding_id="finding-subset",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == (finding,)
+    assert result.issues == ()
+    assert result.coverage.assessed_candidate_ids == result.coverage.candidate_ids
+    assert result.complete is True
 
 
 def test_absence_provenance_requires_matching_benefit_category() -> None:
@@ -785,6 +993,18 @@ def paired_two_fact_inventory() -> tuple[DocumentInventory, DocumentInventory]:
                 "evidence": (*new.evidence, new_extra_evidence),
             }
         ),
+    )
+
+
+def paired_subset_evidence_inventory() -> tuple[DocumentInventory, DocumentInventory]:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    old_shared = evidence("old-shared", OLD_SHA, "$500 premium", None)
+    new_shared = evidence("new-shared", NEW_SHA, "$600 premium", None)
+    old_fact = old.facts[0].model_copy(update={"evidence_ids": ("old-cell", "old-shared")})
+    new_fact = new.facts[0].model_copy(update={"evidence_ids": ("new-cell", "new-shared")})
+    return (
+        old.model_copy(update={"facts": (old_fact,), "evidence": (*old.evidence, old_shared)}),
+        new.model_copy(update={"facts": (new_fact,), "evidence": (*new.evidence, new_shared)}),
     )
 
 
