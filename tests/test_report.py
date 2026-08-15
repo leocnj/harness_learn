@@ -250,6 +250,108 @@ def test_markdown_escapes_links_html_backticks_and_headings_in_evidence(
     assert "> Internal broker review only. Confirm every finding before external reuse." in markdown
 
 
+def test_context_aware_json_preserves_benefit_text_and_redacts_nested_credentials(
+    tmp_path: Path,
+) -> None:
+    result = material_result()
+    benefit_text = (
+        "Response: covered; Token: 10 visits; authToken=auth-secret; "
+        "GEMINI_API_KEY=gemini-secret"
+    )
+    evidence = result.new_inventory.evidence[0].model_copy(update={"excerpt": benefit_text})
+    fact = result.new_inventory.facts[0].model_copy(
+        update={"raw_value": "Token: 10 visits", "normalized_value": "Response: covered"}
+    )
+    new_inventory = result.new_inventory.model_copy(
+        update={"evidence": (evidence,), "facts": (fact,)}
+    )
+    packet = result.assessment.packets[0].model_copy(
+        update={
+            "stats": {
+                "nested": {
+                    "authToken": "nested-auth-secret",
+                    "auth_token": "nested-auth-snake-secret",
+                    "idToken": "nested-id-secret",
+                    "id_token": "nested-id-snake-secret",
+                    "raw_value": "Response: covered",
+                }
+            }
+        }
+    )
+    result = result.model_copy(
+        update={
+            "new_inventory": new_inventory,
+            "assessment": result.assessment.model_copy(update={"packets": (packet,)}),
+            "metadata": {
+                **result.metadata,
+                "nested": {
+                    "authToken": "metadata-auth-secret",
+                    "id_token": "metadata-id-secret",
+                },
+            },
+        }
+    )
+
+    paths = write_artifacts(result, tmp_path)
+    json_text = "\n".join(path.read_text() for path in Path(paths.evidence).glob("*.json"))
+    json_text += Path(paths.findings).read_text() + Path(paths.run).read_text()
+
+    assert "Response: covered" in json_text
+    assert "Token: 10 visits" in json_text
+    for secret in (
+        "auth-secret",
+        "gemini-secret",
+        "nested-auth-secret",
+        "nested-auth-snake-secret",
+        "nested-id-secret",
+        "nested-id-snake-secret",
+        "metadata-auth-secret",
+        "metadata-id-secret",
+    ):
+        assert secret not in json_text
+
+
+def test_markdown_context_aware_sanitization_preserves_evidence_and_redacts_model_output(
+    tmp_path: Path,
+) -> None:
+    result = material_result()
+    evidence = result.new_inventory.evidence[0].model_copy(
+        update={
+            "excerpt": (
+                "Response: covered; Token: 10 visits; "
+                "authToken=markdown-auth-secret; GEMINI_API_KEY=markdown-api-secret"
+            )
+        }
+    )
+    finding = result.verification.findings[0].model_copy(
+        update={
+            "broker_impact": (
+                "Response: covered; Token: 10 visits; "
+                "prompt=private model prompt markdown-secret"
+            ),
+            "verification_notes": (
+                "Token: 10 visits",
+                "prompt=private verification prompt markdown-secret",
+            ),
+        }
+    )
+    result = result.model_copy(
+        update={
+            "new_inventory": result.new_inventory.model_copy(update={"evidence": (evidence,)}),
+            "verification": result.verification.model_copy(update={"findings": (finding,)}),
+        }
+    )
+
+    markdown = Path(write_artifacts(result, tmp_path).broker_review).read_text()
+
+    assert "Response: covered" in markdown
+    assert "Token: 10 visits" in markdown
+    assert "markdown-auth-secret" not in markdown
+    assert "markdown-api-secret" not in markdown
+    assert "markdown-secret" not in markdown
+    assert "private model prompt" not in markdown
+
+
 def test_evidence_artifacts_cover_pages_tables_alignments_and_absence_searches(
     tmp_path: Path,
 ) -> None:
