@@ -40,6 +40,27 @@ POLICY_PATH = Path(__file__).with_name("resources") / "gemini-deny-tools.toml"
 VERSION_TIMEOUT_SECONDS = 30
 CLEANUP_TIMEOUT_SECONDS = 30
 VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b")
+PROVIDER_ENV_VARS = (
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_VERTEX_AI_PROJECT",
+    "GOOGLE_VERTEX_AI_LOCATION",
+    "GOOGLE_VERTEX_BASE_URL",
+    "GCLOUD_PROJECT",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "OTLP_GOOGLE_CLOUD_PROJECT",
+)
+TELEMETRY_ENV_VARS = (
+    "GEMINI_TELEMETRY_ENABLED",
+    "GEMINI_TELEMETRY_TRACES_ENABLED",
+    "GEMINI_TELEMETRY_TARGET",
+    "GEMINI_TELEMETRY_OTLP_ENDPOINT",
+    "GEMINI_TELEMETRY_OTLP_PROTOCOL",
+    "GEMINI_TELEMETRY_OUTFILE",
+    "GEMINI_TELEMETRY_LOG_PROMPTS",
+    "GEMINI_TELEMETRY_USE_COLLECTOR",
+    "GEMINI_TELEMETRY_USE_CLI_AUTH",
+)
+SANITIZED_ENV_VARS = frozenset((*PROHIBITED_AUTH_VARS, *PROVIDER_ENV_VARS, *TELEMETRY_ENV_VARS))
 
 
 class GeminiCliRunner:
@@ -61,8 +82,10 @@ class GeminiCliRunner:
         self._run_process = subprocess.run if run_process is None else run_process
         self._which = shutil.which if which is None else which
         self._environ = os.environ if environ is None else environ
+        self._resolved_executable: str | None = None
 
     def preflight(self) -> GeminiPreflight:
+        self._resolved_executable = None
         blocked = _blocked_auth_vars(self._environ)
         if blocked:
             return _preflight_failure("prohibited_auth_env")
@@ -82,6 +105,7 @@ class GeminiCliRunner:
                 timeout=VERSION_TIMEOUT_SECONDS,
                 capture_output=True,
                 text=True,
+                env=_sanitized_environment(self._environ),
             )
         except subprocess.TimeoutExpired:
             return _preflight_failure("preflight_timeout", executable=executable)
@@ -125,11 +149,13 @@ class GeminiCliRunner:
                     cwd=workspace,
                     timeout=self.settings.packet_timeout_seconds,
                     capture_output=True,
+                    env=_sanitized_environment(self._environ),
                 )
                 result, warnings = self._preflight_probe_result(
                     probe,
                     executable=executable,
                     version=version,
+                    session_id=session_id,
                 )
             except subprocess.TimeoutExpired:
                 result = _preflight_failure(
@@ -155,9 +181,13 @@ class GeminiCliRunner:
             elif warnings:
                 result = result.model_copy(update={"warnings": warnings})
 
+        if result.complete:
+            self._resolved_executable = executable
         return result
 
     def run(self, packet: AssessmentPacket) -> PacketResult:
+        if self._resolved_executable is None:
+            return _packet_failure(packet.packet_id, "preflight_required")
         if self._blocked_authentication():
             return _packet_failure(packet.packet_id, "prohibited_auth_env")
         if self.settings.gemini_model != PINNED_GEMINI_MODEL:
@@ -165,6 +195,7 @@ class GeminiCliRunner:
         if not POLICY_PATH.is_file():
             return _packet_failure(packet.packet_id, "policy_missing")
 
+        executable = self._resolved_executable
         session_id = str(uuid.uuid4())
         result: PacketResult
         warnings: tuple[str, ...] = ()
@@ -173,7 +204,7 @@ class GeminiCliRunner:
             try:
                 _write_workspace_settings(workspace)
                 argv = _build_argv(
-                    executable=self.settings.gemini_executable,
+                    executable=executable,
                     model=self.settings.gemini_model,
                     prompt=PACKET_PROMPT,
                     policy_path=POLICY_PATH,
@@ -187,6 +218,7 @@ class GeminiCliRunner:
                     cwd=workspace,
                     timeout=self.settings.packet_timeout_seconds,
                     capture_output=True,
+                    env=_sanitized_environment(self._environ),
                 )
                 result = _packet_result_from_process(completed, packet, session_id)
                 warnings = result.warnings
@@ -198,7 +230,7 @@ class GeminiCliRunner:
                 )
             finally:
                 cleanup_failed = self._cleanup(
-                    self.settings.gemini_executable,
+                    executable,
                     session_id,
                     workspace,
                 )
@@ -231,6 +263,7 @@ class GeminiCliRunner:
                 timeout=CLEANUP_TIMEOUT_SECONDS,
                 capture_output=True,
                 text=True,
+                env=_sanitized_environment(self._environ),
             )
         except (OSError, subprocess.TimeoutExpired):
             return True
@@ -242,6 +275,7 @@ class GeminiCliRunner:
         *,
         executable: str,
         version: str,
+        session_id: str,
     ) -> tuple[GeminiPreflight, tuple[str, ...]]:
         outer, error_code = _parse_outer(completed.stdout)
         if error_code is not None:
@@ -262,6 +296,16 @@ class GeminiCliRunner:
                 (),
             )
         assert outer is not None
+        if outer["session_id"] != session_id:
+            return (
+                _preflight_failure(
+                    "session_id_mismatch",
+                    executable=executable,
+                    version=version,
+                    model=self.settings.gemini_model,
+                ),
+                _outer_warnings(outer),
+            )
         if completed.returncode != 0:
             return (
                 _preflight_failure(
@@ -392,6 +436,8 @@ def _parse_outer(stdout: str | None) -> tuple[dict[str, Any] | None, str | None]
     stats = parsed.get("stats", {})
     if not isinstance(stats, dict):
         return None, "malformed_outer_envelope"
+    if "models" in stats and not isinstance(stats["models"], dict):
+        return None, "malformed_outer_envelope"
     if "error" not in parsed and not isinstance(parsed.get("response"), str):
         return None, "malformed_outer_envelope"
     return parsed, None
@@ -412,6 +458,13 @@ def _packet_result_from_process(
             )
         return _packet_failure(packet.packet_id, error_code, session_id=generated_session_id)
     assert outer is not None
+
+    if outer["session_id"] != generated_session_id:
+        return _packet_failure(
+            packet.packet_id,
+            "session_id_mismatch",
+            session_id=generated_session_id,
+        )
 
     session_id = outer["session_id"]
     warnings = _outer_warnings(outer)
@@ -553,7 +606,14 @@ def _envelope_model_mismatch(outer: Mapping[str, Any], expected_model: str) -> b
     if not isinstance(stats, Mapping):
         return False
     models = stats.get("models")
-    return isinstance(models, Mapping) and bool(models) and expected_model not in models
+    return isinstance(models, Mapping) and any(model != expected_model for model in models)
+
+
+def _sanitized_environment(environ: Mapping[str, str]) -> dict[str, str]:
+    sanitized = {name: value for name, value in environ.items() if name not in SANITIZED_ENV_VARS}
+    sanitized["GEMINI_TELEMETRY_ENABLED"] = "false"
+    sanitized["GEMINI_TELEMETRY_TRACES_ENABLED"] = "false"
+    return sanitized
 
 
 def _gemini_error_code(error: Any) -> str:
