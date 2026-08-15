@@ -378,6 +378,52 @@ def test_evidence_mode_redacts_embedded_credential_markers_and_preserves_benefit
     assert "Response: covered" in markdown
 
 
+def test_client_and_environment_credentials_are_absent_from_findings_and_markdown(
+    tmp_path: Path,
+) -> None:
+    credential_text = (
+        "client_secret=client-secret-value; "
+        "clientSecret: camel-client-secret; "
+        "client_credentials=client-credentials-value; "
+        "MY_GEMINI_API_KEY=my-gemini-key-value"
+    )
+    evidence_text = f"Token=10 visits; Response: covered; {credential_text}"
+    result = material_result()
+    evidence = result.new_inventory.evidence[0].model_copy(update={"excerpt": evidence_text})
+    fact = result.new_inventory.facts[0].model_copy(update={"raw_value": evidence_text})
+    finding = result.verification.findings[0].model_copy(
+        update={"broker_impact": credential_text}
+    )
+    result = result.model_copy(
+        update={
+            "new_inventory": result.new_inventory.model_copy(
+                update={"evidence": (evidence,), "facts": (fact,)}
+            ),
+            "verification": result.verification.model_copy(update={"findings": (finding,)}),
+        }
+    )
+
+    paths = write_artifacts(result, tmp_path)
+    findings = Path(paths.findings).read_text()
+    evidence_json = "\n".join(
+        path.read_text() for path in Path(paths.evidence).glob("*.json")
+    )
+    markdown = Path(paths.broker_review).read_text()
+
+    for secret in (
+        "client-secret-value",
+        "camel-client-secret",
+        "client-credentials-value",
+        "my-gemini-key-value",
+    ):
+        assert secret not in findings
+        assert secret not in markdown
+    assert "Token=10 visits" in evidence_json
+    assert "Response: covered" in evidence_json
+    assert "Token=10 visits" in markdown
+    assert "Response: covered" in markdown
+
+
 def test_markdown_context_aware_sanitization_preserves_evidence_and_redacts_model_output(
     tmp_path: Path,
 ) -> None:
