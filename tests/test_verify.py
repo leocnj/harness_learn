@@ -1,0 +1,500 @@
+from __future__ import annotations
+
+from benefits_compare.contracts import (
+    AssessedFinding,
+    AssessmentBatch,
+    BenefitFact,
+    BenefitSection,
+    ChangeType,
+    DocumentArtifact,
+    DocumentInventory,
+    EvidenceRef,
+    EvidenceStatus,
+    ExtractionStatus,
+    Materiality,
+    PacketResult,
+    PageArtifact,
+    ReviewStatus,
+    TableContext,
+)
+from benefits_compare.verify import verify_findings
+
+OLD_SHA = "a" * 64
+NEW_SHA = "b" * 64
+
+
+def test_unsupported_high_finding_is_rejected() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    finding = assessed_finding(
+        finding_id="finding-premium",
+        old_value="$500",
+        new_value="$999",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "unsupported_new_value"
+    assert result.complete is False
+
+
+def test_exact_and_normalized_evidence_support_retains_finding() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    finding = assessed_finding(
+        finding_id="finding-premium",
+        old_value="$500.00",
+        new_value="$600.00",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == (finding,)
+    assert result.issues == ()
+    assert result.complete is True
+
+
+def test_complete_coverage_ledger_accounts_for_comparison_scope() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    finding = assessed_finding(
+        finding_id="finding-premium",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.coverage.source_pages == (1,)
+    assert result.coverage.processed_pages == (1,)
+    assert result.coverage.section_ids == ("new-medical", "old-medical")
+    assert result.coverage.aligned_section_ids == ("new-medical", "old-medical")
+    assert result.coverage.candidate_ids == ("finding-premium",)
+    assert result.coverage.assessed_candidate_ids == ("finding-premium",)
+    assert result.coverage.packet_ids == ("packet-medical-1",)
+    assert result.coverage.failed_packet_ids == ()
+
+
+def test_added_finding_requires_new_evidence() -> None:
+    old, new = paired_inventory(old_excerpt="", new_excerpt="covered")
+    finding = assessed_finding(
+        finding_id="finding-added",
+        old_value=None,
+        new_value="covered",
+        old_evidence_ids=(),
+        new_evidence_ids=(),
+        change_type=ChangeType.ADDED,
+        detector_sources=("absence-search",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "missing_new_evidence"
+    assert result.complete is False
+
+
+def test_medium_support_failure_is_a_warning_but_finding_is_not_retained() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    finding = assessed_finding(
+        finding_id="finding-premium",
+        old_value="$500",
+        new_value="$999",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.MEDIUM,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].severity is Materiality.MEDIUM
+    assert result.complete is True
+
+
+def test_negated_evidence_does_not_support_positive_claim() -> None:
+    old, new = paired_inventory(old_excerpt="covered", new_excerpt="not covered")
+    finding = assessed_finding(
+        finding_id="finding-coverage",
+        old_value="covered",
+        new_value="covered",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "unsupported_new_value"
+
+
+def test_normalized_numeric_support_preserves_integer_magnitude() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$50")
+    finding = assessed_finding(
+        finding_id="finding-premium",
+        old_value="$500",
+        new_value="$500",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "unsupported_new_value"
+
+
+def test_partial_high_finding_is_not_retained_as_verified() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    finding = assessed_finding(
+        finding_id="finding-premium",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.HIGH,
+    ).model_copy(update={"evidence_status": EvidenceStatus.PARTIAL})
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "partial_evidence"
+    assert result.complete is False
+
+
+def test_table_evidence_requires_full_context() -> None:
+    old, new = paired_inventory(
+        old_excerpt="$500",
+        new_excerpt="$600",
+        table_context=TableContext(
+            table_id="medical-premium",
+            row_index=1,
+            column_index=1,
+            row_labels=("Premium",),
+            column_labels=("PPO In-Network",),
+        ),
+    )
+    finding = assessed_finding(
+        finding_id="finding-premium",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        affected_population="full-time, salary < $50k, family, PPO 1250",
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "incomplete_table_context"
+
+
+def test_failed_packet_forces_incomplete() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    result = verify_findings(
+        old,
+        new,
+        batch_for(
+            assessed_finding(
+                finding_id="finding-premium",
+                old_value="$500",
+                new_value="$600",
+                old_evidence_ids=("old-cell",),
+                new_evidence_ids=("new-cell",),
+            ),
+            packet_id="packet-medical-2",
+            packet_complete=False,
+        ),
+    )
+
+    assert result.complete is False
+    assert result.coverage.failed_packet_ids == ("packet-medical-2",)
+
+
+def test_removal_requires_document_wide_absence_search() -> None:
+    old, new = paired_inventory(old_excerpt="covered", new_excerpt="")
+    finding = assessed_finding(
+        finding_id="finding-removed",
+        old_value="covered",
+        new_value=None,
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=(),
+        change_type=ChangeType.REMOVED,
+        detector_sources=("fact-diff",),
+        materiality=Materiality.CRITICAL,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "missing_absence_search"
+    assert result.complete is False
+
+
+def test_removal_with_absence_search_is_retained() -> None:
+    old, new = paired_inventory(old_excerpt="covered", new_excerpt="")
+    finding = assessed_finding(
+        finding_id="finding-removed",
+        old_value="covered",
+        new_value=None,
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=(),
+        change_type=ChangeType.REMOVED,
+        detector_sources=("absence-search", "fact-diff"),
+        materiality=Materiality.CRITICAL,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == (finding,)
+    assert result.complete is True
+
+
+def test_image_only_page_forces_incomplete() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600", old_image_only=True)
+    finding = assessed_finding(
+        finding_id="finding-premium",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.complete is False
+    assert any(issue.code == "image_only_page" for issue in result.issues)
+
+
+def test_ambiguous_benefit_alignment_forces_incomplete() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600", ambiguous=True)
+    finding = assessed_finding(
+        finding_id="finding-premium",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.complete is False
+    assert any(issue.code == "unresolved_alignment" for issue in result.issues)
+
+
+def test_unmatched_benefit_alignment_is_incomplete_even_when_candidate_touches_it() -> None:
+    old, new = paired_inventory(old_excerpt="covered", new_excerpt="covered")
+    new = new.model_copy(update={"sections": (), "facts": (), "evidence": ()})
+    finding = assessed_finding(
+        finding_id="finding-removed",
+        old_value="covered",
+        new_value=None,
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=(),
+        change_type=ChangeType.REMOVED,
+        detector_sources=("fact-diff",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.complete is False
+    assert any(issue.code == "unresolved_alignment" for issue in result.issues)
+
+
+def batch_for(
+    finding: AssessedFinding,
+    *,
+    packet_id: str = "packet-medical-1",
+    packet_complete: bool = True,
+) -> AssessmentBatch:
+    return AssessmentBatch(
+        packets=(
+            PacketResult(
+                packet_id=packet_id,
+                complete=packet_complete,
+                findings=(finding,) if packet_complete else (),
+                error_code=None if packet_complete else "packet_failed",
+                session_id="session-1",
+                stats={},
+            ),
+        ),
+        findings=(finding,) if packet_complete else (),
+        complete=packet_complete,
+    )
+
+
+def assessed_finding(
+    *,
+    finding_id: str,
+    old_value: str | None,
+    new_value: str | None,
+    old_evidence_ids: tuple[str, ...],
+    new_evidence_ids: tuple[str, ...],
+    affected_population: str = "employee only",
+    change_type: ChangeType = ChangeType.NUMERIC_CHANGED,
+    detector_sources: tuple[str, ...] = ("fact-diff",),
+    materiality: Materiality = Materiality.HIGH,
+) -> AssessedFinding:
+    return AssessedFinding(
+        finding_id=finding_id,
+        benefit_category="coverage",
+        secondary_tags=("premium",),
+        change_type=change_type,
+        old_value=old_value,
+        new_value=new_value,
+        old_evidence_ids=old_evidence_ids,
+        new_evidence_ids=new_evidence_ids,
+        affected_population=affected_population,
+        detector_sources=detector_sources,
+        materiality=materiality,
+        broker_impact="Review the reported benefit change.",
+        confidence=0.9,
+        evidence_status=EvidenceStatus.COMPLETE,
+        review_status=ReviewStatus.PROVISIONAL_MACHINE_ASSISTED,
+        model_packet_ids=("packet-medical-1",),
+    )
+
+
+def paired_inventory(
+    *,
+    old_excerpt: str,
+    new_excerpt: str,
+    table_context: TableContext | None = None,
+    old_image_only: bool = False,
+    ambiguous: bool = False,
+) -> tuple[DocumentInventory, DocumentInventory]:
+    old_evidence = evidence("old-cell", OLD_SHA, old_excerpt, table_context)
+    new_evidence = evidence("new-cell", NEW_SHA, new_excerpt, table_context)
+    old_section = make_section("old-medical", "Medical Benefits", ("old-cell",))
+    new_section = make_section("new-medical", "Medical Benefits", ("new-cell",))
+    old_fact = make_fact("old-fact", "Premium", old_excerpt, "old-medical", "old-cell")
+    new_fact = make_fact("new-fact", "Premium", new_excerpt, "new-medical", "new-cell")
+    old = make_inventory(
+        "old.pdf",
+        OLD_SHA,
+        old_section,
+        old_fact,
+        old_evidence,
+        image_only=old_image_only,
+    )
+    new = make_inventory("new.pdf", NEW_SHA, new_section, new_fact, new_evidence)
+    if ambiguous:
+        old = old.model_copy(
+            update={"sections": (old.sections[0].model_copy(update={"heading": "Benefits"}),)}
+        )
+        alternate_section = make_section("new-alternate", "Benefits", ("new-alternate-cell",))
+        alternate_fact = make_fact(
+            "new-alternate-fact",
+            "Premium",
+            new_excerpt,
+            "new-alternate",
+            "new-alternate-cell",
+        )
+        new = new.model_copy(
+            update={
+                "sections": (
+                    new.sections[0].model_copy(update={"heading": "Benefits"}),
+                    alternate_section,
+                ),
+                "facts": (new.facts[0], alternate_fact),
+                "evidence": (
+                    new.evidence[0],
+                    evidence("new-alternate-cell", NEW_SHA, new_excerpt, table_context),
+                ),
+            }
+        )
+    return old, new
+
+
+def make_inventory(
+    filename: str,
+    source_sha: str,
+    section: BenefitSection,
+    fact: BenefitFact,
+    evidence_ref: EvidenceRef,
+    *,
+    image_only: bool = False,
+) -> DocumentInventory:
+    page = PageArtifact(
+        pdf_page=1,
+        printed_page="1",
+        blocks=(),
+        tables=(),
+        extraction_status=ExtractionStatus.IMAGE_ONLY if image_only else ExtractionStatus.TEXT,
+    )
+    document = DocumentArtifact(
+        source_path=f"/tmp/{filename}",
+        source_filename=filename,
+        source_sha256=source_sha,
+        page_count=1,
+        pages=(page,),
+        complete=not image_only,
+    )
+    return DocumentInventory(
+        document=document,
+        sections=(section,),
+        facts=(fact,),
+        evidence=(evidence_ref,),
+    )
+
+
+def make_section(section_id: str, heading: str, evidence_ids: tuple[str, ...]) -> BenefitSection:
+    return BenefitSection(
+        section_id=section_id,
+        heading=heading,
+        category="coverage",
+        parent_heading=None,
+        page_start=1,
+        page_end=1,
+        fact_ids=(f"{section_id}:fact",),
+        evidence_ids=evidence_ids,
+    )
+
+
+def make_fact(
+    fact_id: str,
+    label: str,
+    value: str,
+    section_id: str,
+    evidence_id: str,
+) -> BenefitFact:
+    return BenefitFact(
+        fact_id=fact_id,
+        section_id=section_id,
+        label=label,
+        raw_value=value,
+        normalized_value=value,
+        value_type="currency" if "$" in value else "text",
+        context="plan=PPO 1250 | provision=premium | network=in-network | population=employee only",
+        evidence_ids=(evidence_id,),
+    )
+
+
+def evidence(
+    evidence_id: str,
+    source_sha: str,
+    excerpt: str,
+    table_context: TableContext | None,
+) -> EvidenceRef:
+    return EvidenceRef(
+        evidence_id=evidence_id,
+        source_filename="old.pdf" if source_sha == OLD_SHA else "new.pdf",
+        source_sha256=source_sha,
+        pdf_page=1,
+        printed_page="1",
+        section_path=("Medical Benefits",),
+        excerpt=excerpt or "context only",
+        extraction_method="table-cell" if table_context is not None else "text-block",
+        table_context=table_context,
+    )
