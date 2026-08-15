@@ -1,0 +1,145 @@
+{
+  "benchmark_id": "old-national-2025-2026",
+  "schema_version": 1,
+  "review_status": "provisional_machine_assisted",
+  "sme_caveat": "An insurance SME must change review_status to sme_reviewed before this benchmark is treated as business ground truth.",
+  "source_documents": {
+    "old": {
+      "filename": "old-national-2025-new-hire-benefits-guide.pdf",
+      "expected_page_count": 38,
+      "sha256": "computed_at_test_time"
+    },
+    "new": {
+      "filename": "old-national-2026-new-hire-benefits-guide.pdf",
+      "expected_page_count": 40,
+      "sha256": "computed_at_test_time"
+    }
+  },
+  "anchors": [
+    {
+      "anchor_id": "medical-premiums",
+      "category": "medical_premiums",
+      "materiality": "critical",
+      "old_value": "2025 medical premiums across plan, salary band, employment class, and coverage tier tables",
+      "new_value": "2026 medical premiums across plan, salary band, employment class, and coverage tier tables",
+      "affected_population": "plan, salary band, employment class, coverage tier",
+      "old_pages": [18],
+      "new_pages": [20],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "healthcare-fsa-limit",
+      "category": "healthcare_fsa",
+      "materiality": "medium",
+      "old_value": "$3,300",
+      "new_value": "$3,400",
+      "affected_population": "team member only",
+      "old_pages": [4, 25],
+      "new_pages": [4, 27],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "dependent-care-fsa-limit",
+      "category": "dependent_care_fsa",
+      "materiality": "medium",
+      "old_value": "$5,000",
+      "new_value": "$7,500",
+      "affected_population": "team member only",
+      "old_pages": [4, 25, 26],
+      "new_pages": [4, 27, 28],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "fsa-carryover",
+      "category": "fsa_carryover",
+      "materiality": "medium",
+      "old_value": "$660",
+      "new_value": "$680",
+      "affected_population": "team member only",
+      "old_pages": [4, 25, 26],
+      "new_pages": [4, 27, 28],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "parking-transit-limit",
+      "category": "commuter_benefits",
+      "materiality": "medium",
+      "old_value": "$325 monthly parking and transit limit",
+      "new_value": "$340 monthly parking and transit limit",
+      "affected_population": "team member only",
+      "old_pages": [4, 25],
+      "new_pages": [4, 27],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "hsa-contribution-limits",
+      "category": "hsa_contributions",
+      "materiality": "high",
+      "old_value": "Employee HSA contributions $3,800 individual and $7,550 family; employer funding $500/$1,000",
+      "new_value": "Employee HSA contributions $3,900 individual and $7,750 family; employer funding $500/$1,000",
+      "affected_population": "team member only and all other coverage tiers",
+      "old_pages": [19],
+      "new_pages": [21],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "carrum-health-added",
+      "category": "carrum_health",
+      "materiality": "medium",
+      "old_value": "absent from old booklet",
+      "new_value": "Carrum Health added",
+      "affected_population": "team member only",
+      "old_pages": [],
+      "new_pages": [3, 13],
+      "requires_old_absence_search": true,
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "oshi-health-added",
+      "category": "oshi_health",
+      "materiality": "medium",
+      "old_value": "absent from old booklet",
+      "new_value": "Oshi Health added",
+      "affected_population": "team member only",
+      "old_pages": [],
+      "new_pages": [3, 14],
+      "requires_old_absence_search": true,
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "vytlone-network-rename",
+      "category": "pharmacy_network",
+      "materiality": "low",
+      "old_value": "MaxorPlus",
+      "new_value": "VytlOne, with stated network continuity",
+      "affected_population": "team member only",
+      "old_pages": [9, 10],
+      "new_pages": [4, 10],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "no-cost-maintenance-medication",
+      "category": "prescription_medication",
+      "materiality": "medium",
+      "old_value": "no document-wide no-cost maintenance medication statement",
+      "new_value": "maintenance medication provided at no cost under all plans",
+      "affected_population": "team member only",
+      "old_pages": [],
+      "new_pages": [4],
+      "requires_old_absence_search": true,
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "medical-deductible-footnote-number",
+      "category": "medical_deductible_footnote",
+      "materiality": "low",
+      "old_value": "medical deductible footnote numbers with embedded/non-embedded meanings",
+      "new_value": "updated medical deductible footnote numbers with the same embedded/non-embedded meanings",
+      "affected_population": "team member only",
+      "old_pages": [8],
+      "new_pages": [9],
+      "negative_control": true,
+      "review_status": "provisional_machine_assisted"
+    }
+  ]
+}
