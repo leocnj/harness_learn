@@ -56,11 +56,13 @@ _SENSITIVE_KEY_PREFIXES = (
 )
 _SENSITIVE_EXACT_KEYS = {
     "access_token",
+    "api",
     "auth_token",
     "api_key",
     "api_token",
     "authorization",
     "bearer_token",
+    "bearer",
     "cookie",
     "credential",
     "credentials",
@@ -77,12 +79,32 @@ _SENSITIVE_EXACT_KEYS = {
     "secret",
     "token",
 }
-_SENSITIVE_STRING_PATTERNS = (
-    re.compile(
-        r"(?i)\b(?:raw(?:[_\s-]+model)?[_\s-]+(?:response|output)|"
-        r"model[_\s-]+(?:response|output)|prompt)"
-        r"\s*[:=]\s*[^;\n]*"
-    ),
+_EVIDENCE_KEYS = {
+    "context",
+    "excerpt",
+    "label",
+    "new_value",
+    "normalized_value",
+    "old_value",
+    "raw_value",
+}
+_MODEL_CONTEXT_KEYS = {
+    "broker_impact",
+    "error_code",
+    "failure",
+    "failures",
+    "message",
+    "model_stats",
+    "model_text",
+    "prompt",
+    "settings",
+    "stats",
+    "verification_notes",
+    "warning",
+    "warnings",
+    "versions",
+}
+_CREDENTIAL_PATTERNS = (
     re.compile(
         r"(?i)\b(?:[a-z0-9]+[_-])?api[_\s-]*key\s*[:=]\s*"
         r"[^,;\s]+"
@@ -91,15 +113,20 @@ _SENSITIVE_STRING_PATTERNS = (
         r"(?i)\b(?:access|refresh|api|bearer|auth|id)[_\s-]*token\s*[:=]\s*"
         r"(?:bearer\s+)?[^,;\s]+"
     ),
-    re.compile(
-        r"(?i)\b(?:response|token)\s*=\s*(?:bearer\s+)?[^,;\s]+"
-    ),
-    re.compile(
-        r"(?i)\b(?:authorization|cookie|cookies|secret|password|"
-        r"(?:[a-z0-9]+)?credentials?)"
-        r"\s*[:=]\s*(?:bearer\s+)?[^,;\s]+"
-    ),
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
+)
+_MODEL_TEXT_PATTERNS = (
+    *_CREDENTIAL_PATTERNS,
+    re.compile(
+        r"(?i)\b(?:raw(?:[_\s-]+model)?[_\s-]+(?:response|output)|"
+        r"model[_\s-]+(?:response|output)|prompt)"
+        r"\s*[:=]\s*[^;\n]*"
+    ),
+    re.compile(
+        r"(?i)\b(?:response|token|authorization|cookie|cookies|secret|"
+        r"password|(?:[a-z0-9]+)?credentials?)"
+        r"\s*[:=]\s*[^;\n]*"
+    ),
 )
 _DROP = object()
 _REQUIRED_WARNING_MARKERS = (
@@ -165,7 +192,7 @@ def _contained_path(root: Path, relative: str) -> Path:
 
 
 def _write_json(path: Path, payload: object) -> None:
-    safe_payload = _safe_json(payload)
+    safe_payload = _safe_json(payload, path=())
     text = json.dumps(safe_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     _write_text(path, text)
 
@@ -280,7 +307,10 @@ def _run_payload(result: PipelineResult) -> dict[str, object]:
                     "warnings": list(packet.warnings),
                     "error_code": packet.error_code,
                     "session_id": packet.session_id,
-                    "stats": _safe_json(packet.stats),
+                    "stats": _safe_json(
+                        packet.stats,
+                        path=("model_stats", "packets", packet.packet_id, "stats"),
+                    ),
                 }
             )
             warnings.extend(f"packet {packet.packet_id}: {warning}" for warning in packet.warnings)
@@ -313,8 +343,11 @@ def _run_payload(result: PipelineResult) -> dict[str, object]:
         },
         "stage_order": list(result.stage_order),
         "stages": stages,
-        "versions": _safe_json(metadata.get("versions", {})),
-        "settings": _safe_json(metadata.get("settings", {"model": result.request.model})),
+        "versions": _safe_json(metadata.get("versions", {}), path=("versions",)),
+        "settings": _safe_json(
+            metadata.get("settings", {"model": result.request.model}),
+            path=("settings",),
+        ),
         "coverage": _model_dump(coverage) if coverage is not None else {},
         "warnings": sorted(set(warnings)),
         "failures": sorted(set(failures)),
@@ -448,10 +481,10 @@ def _render_finding(finding: AssessedFinding, result: PipelineResult) -> list[st
         "",
         f"- Category: {_md(finding.benefit_category)}",
         f"- Change type: {_md(finding.change_type.value)}",
-        f"- Old value: {_md(finding.old_value)}",
-        f"- New value: {_md(finding.new_value)}",
+        f"- Old value: {_md(finding.old_value, mode='evidence')}",
+        f"- New value: {_md(finding.new_value, mode='evidence')}",
         f"- Affected population: {_md(finding.affected_population)}",
-        f"- Potential impact: {_md(finding.broker_impact)}",
+        f"- Potential impact: {_md(finding.broker_impact, mode='model')}",
         f"- Evidence pages: {_md(_evidence_pages(finding, result))}",
         f"- Confidence: {finding.confidence:.3f}",
         f"- Evidence status: {_md(finding.evidence_status.value)}",
@@ -476,7 +509,8 @@ def _render_evidence(finding: AssessedFinding, result: PipelineResult) -> list[s
                 continue
             lines.append(
                 f"  - {_md(side)} evidence {_md(evidence.evidence_id)}: "
-                f"{_md(evidence.source_filename)} p. {evidence.pdf_page} — {_md(evidence.excerpt)}"
+                f"{_md(evidence.source_filename)} p. {evidence.pdf_page} — "
+                f"{_md(evidence.excerpt, mode='evidence')}"
             )
     return lines
 
@@ -523,30 +557,30 @@ def _assessment_findings(result: PipelineResult) -> tuple[AssessedFinding, ...]:
 
 
 def _model_dump(value: Any) -> dict[str, Any]:
-    dumped = _safe_json(value.model_dump(mode="json"))
+    dumped = _safe_json(value.model_dump(mode="json"), path=())
     return dumped if isinstance(dumped, dict) else {}
 
 
-def _safe_json(value: Any, *, key: str | None = None) -> Any:
-    if key is not None and _is_sensitive_key(key):
+def _safe_json(value: Any, *, path: tuple[str, ...]) -> Any:
+    if path and _is_sensitive_key(path[-1]):
         return _DROP
     if hasattr(value, "model_dump") and callable(value.model_dump):
-        return _safe_json(value.model_dump(mode="json"), key=key)
+        return _safe_json(value.model_dump(mode="json"), path=path)
     if isinstance(value, Mapping):
         safe_mapping: dict[str, Any] = {}
         for item_key, item_value in value.items():
-            safe_value = _safe_json(item_value, key=str(item_key))
+            safe_value = _safe_json(item_value, path=(*path, str(item_key)))
             if safe_value is not _DROP:
                 safe_mapping[str(item_key)] = safe_value
         return safe_mapping
     if isinstance(value, (list, tuple)):
-        return [_safe_json(item) for item in value]
+        return [_safe_json(item, path=path) for item in value]
     if isinstance(value, Path):
         return str(value)
     if hasattr(value, "value") and isinstance(value.value, str):
-        return _safe_string(value.value)
+        return _sanitize_text(value.value, _text_mode(path))
     if isinstance(value, str):
-        return _safe_string(value)
+        return _sanitize_text(value, _text_mode(path))
     return value
 
 
@@ -565,17 +599,27 @@ def _normalize_key(key: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", separated.lower()).strip("_")
 
 
-def _safe_string(value: str) -> str:
+def _text_mode(path: tuple[str, ...]) -> str:
+    normalized_path = tuple(_normalize_key(part) for part in path)
+    if any(part in _EVIDENCE_KEYS for part in normalized_path):
+        return "evidence"
+    if any(part in _MODEL_CONTEXT_KEYS for part in normalized_path):
+        return "model"
+    return "ordinary"
+
+
+def _sanitize_text(value: str, mode: str) -> str:
+    patterns = _MODEL_TEXT_PATTERNS if mode == "model" else _CREDENTIAL_PATTERNS
     sanitized = value
-    for pattern in _SENSITIVE_STRING_PATTERNS:
+    for pattern in patterns:
         sanitized = pattern.sub("[REDACTED]", sanitized)
     return sanitized
 
 
-def _md(value: object) -> str:
+def _md(value: object, *, mode: str = "ordinary") -> str:
     if value is None:
         return "—"
-    text = _safe_string(str(value)).replace("\\", "\\\\")
+    text = _sanitize_text(str(value), mode).replace("\\", "\\\\")
     text = text.replace("\r", " ").replace("\n", " ")
     text = html.escape(text, quote=False).replace("`", "&#96;")
     for character in ("[", "]", "(", ")", "*", "_", "~", "#", "|"):
