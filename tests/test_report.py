@@ -255,12 +255,12 @@ def test_context_aware_json_preserves_benefit_text_and_redacts_nested_credential
 ) -> None:
     result = material_result()
     benefit_text = (
-        "Response: covered; Token: 10 visits; authToken=auth-secret; "
+        "Token=10 visits; Response: covered; authToken=auth-secret; "
         "GEMINI_API_KEY=gemini-secret"
     )
     evidence = result.new_inventory.evidence[0].model_copy(update={"excerpt": benefit_text})
     fact = result.new_inventory.facts[0].model_copy(
-        update={"raw_value": "Token: 10 visits", "normalized_value": "Response: covered"}
+        update={"raw_value": "Token=10 visits", "normalized_value": "Response: covered"}
     )
     new_inventory = result.new_inventory.model_copy(
         update={"evidence": (evidence,), "facts": (fact,)}
@@ -273,20 +273,35 @@ def test_context_aware_json_preserves_benefit_text_and_redacts_nested_credential
                     "auth_token": "nested-auth-snake-secret",
                     "idToken": "nested-id-secret",
                     "id_token": "nested-id-snake-secret",
-                    "raw_value": "Response: covered",
+                    "raw_value": "Token=10 visits",
+                    "model_text": "response: raw-model-secret",
                 }
             }
         }
+    )
+    finding = result.verification.findings[0].model_copy(
+        update={
+            "broker_impact": "response: raw-model-secret",
+            "verification_notes": ("response: raw-model-secret",),
+        }
+    )
+    stage = result.stages[0].model_copy(
+        update={"warnings": ("response: raw-model-secret",)}
     )
     result = result.model_copy(
         update={
             "new_inventory": new_inventory,
             "assessment": result.assessment.model_copy(update={"packets": (packet,)}),
+            "stages": (stage,),
+            "verification": result.verification.model_copy(
+                update={"findings": (finding, *result.verification.findings[1:])}
+            ),
             "metadata": {
                 **result.metadata,
                 "nested": {
                     "authToken": "metadata-auth-secret",
                     "id_token": "metadata-id-secret",
+                    "model_text": "response: raw-model-secret",
                 },
             },
         }
@@ -294,10 +309,12 @@ def test_context_aware_json_preserves_benefit_text_and_redacts_nested_credential
 
     paths = write_artifacts(result, tmp_path)
     json_text = "\n".join(path.read_text() for path in Path(paths.evidence).glob("*.json"))
-    json_text += Path(paths.findings).read_text() + Path(paths.run).read_text()
+    findings_text = Path(paths.findings).read_text()
+    json_text += findings_text + Path(paths.run).read_text()
 
     assert "Response: covered" in json_text
-    assert "Token: 10 visits" in json_text
+    assert "Token=10 visits" in json_text
+    assert "raw-model-secret" not in findings_text
     for secret in (
         "auth-secret",
         "gemini-secret",
@@ -307,6 +324,7 @@ def test_context_aware_json_preserves_benefit_text_and_redacts_nested_credential
         "nested-id-snake-secret",
         "metadata-auth-secret",
         "metadata-id-secret",
+        "raw-model-secret",
     ):
         assert secret not in json_text
 
@@ -318,7 +336,7 @@ def test_markdown_context_aware_sanitization_preserves_evidence_and_redacts_mode
     evidence = result.new_inventory.evidence[0].model_copy(
         update={
             "excerpt": (
-                "Response: covered; Token: 10 visits; "
+                "Token=10 visits; Response: covered; "
                 "authToken=markdown-auth-secret; GEMINI_API_KEY=markdown-api-secret"
             )
         }
@@ -326,11 +344,12 @@ def test_markdown_context_aware_sanitization_preserves_evidence_and_redacts_mode
     finding = result.verification.findings[0].model_copy(
         update={
             "broker_impact": (
-                "Response: covered; Token: 10 visits; "
+                "response: raw-model-secret; Token=10 visits; "
                 "prompt=private model prompt markdown-secret"
             ),
             "verification_notes": (
-                "Token: 10 visits",
+                "Token=10 visits",
+                "response: raw-model-secret",
                 "prompt=private verification prompt markdown-secret",
             ),
         }
@@ -345,7 +364,8 @@ def test_markdown_context_aware_sanitization_preserves_evidence_and_redacts_mode
     markdown = Path(write_artifacts(result, tmp_path).broker_review).read_text()
 
     assert "Response: covered" in markdown
-    assert "Token: 10 visits" in markdown
+    assert "Token=10 visits" in markdown
+    assert "raw-model-secret" not in markdown
     assert "markdown-auth-secret" not in markdown
     assert "markdown-api-secret" not in markdown
     assert "markdown-secret" not in markdown
