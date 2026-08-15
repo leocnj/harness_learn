@@ -1,3 +1,4 @@
+from benefits_compare.align import align_inventories
 from benefits_compare.contracts import (
     AlignmentStatus,
     ArtifactPaths,
@@ -39,6 +40,7 @@ __all__ = [
     "AssessedFinding",
     "AssessmentBatch",
     "AssessmentPacket",
+    "align_inventories",
     "BenefitFact",
     "BenefitSection",
     "CandidateFinding",
