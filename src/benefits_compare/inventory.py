@@ -468,7 +468,7 @@ def _repeated_page_texts(document: DocumentArtifact) -> set[str]:
         band_texts = {_normalize_key(block.text) for block in _header_footer_band_blocks(page.blocks) if block.text.strip()}
         counts.update(band_texts)
 
-    minimum_pages = max(1, math.ceil(len(document.pages) * 0.4))
+    minimum_pages = max(2, math.ceil(len(document.pages) * 0.4))
     return {text for text, count in counts.items() if count >= minimum_pages}
 
 
