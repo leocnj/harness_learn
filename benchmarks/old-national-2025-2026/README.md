@@ -29,7 +29,10 @@ output rejected by verification cannot satisfy recall. Missing anchors count
 against recall. Findings that do not match an anchor are reported as review
 burden (`extras`); they do not make recall look better. Unsupported claims
 rejected by verification are counted separately, and any matching negative
-control is reported as a `negative_control_violation`.
+control is reported as a `negative_control_violation`. Scoring accepts only a
+complete `PipelineResult` or complete `VerificationResult`; assessment
+batches, raw finding tuples, and other model-output shapes produce explicit
+gate-failed metrics rather than recall.
 
 Low-severity packet warnings, including a recorded schema-repair attempt, do
 not count as unsupported claims when the finding remains accepted and
