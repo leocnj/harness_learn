@@ -11,6 +11,7 @@ from benefits_compare.contracts import (
     AssessedFinding,
     AssessmentBatch,
     BenefitFact,
+    CandidateFinding,
     ChangeType,
     CoverageLedger,
     DocumentInventory,
@@ -21,11 +22,23 @@ from benefits_compare.contracts import (
     VerificationIssue,
     VerificationResult,
 )
+from benefits_compare.diff import detect_changes
 
 _SPACE_PATTERN = re.compile(r"\s+")
 _FOOTNOTE_PATTERN = re.compile(r"\s*(?:\[\d+\]|\(\d+\)|\b\d+[).])\s*")
-_NUMBER_PATTERN = re.compile(r"(?<![A-Za-z])\d+(?:,\d{3})*(?:\.\d+)?")
+_NUMERIC_TOKEN_PATTERN = re.compile(
+    r"(?P<currency>\$\s*\d+(?:,\d{3})*(?:\.\d+)?|\d+(?:,\d{3})*(?:\.\d+)?\s*(?:usd|dollars?))"
+    r"|(?P<percent>\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|percent))"
+    r"|(?P<number>(?<![A-Za-z])\d+(?:,\d{3})*(?:\.\d+)?)",
+    re.IGNORECASE,
+)
 _SALARY_PATTERN = re.compile(r"\bsalary\b|\$\s*\d|\b\d+\s*k\b|[<>]=?\s*\$", re.IGNORECASE)
+_SALARY_BAND_PATTERN = re.compile(
+    r"\bsalary\b(?:\s+(?:band|range))?\s*(?P<operator><=|>=|<|>)\s*\$?\s*"
+    r"(?P<amount>\d+(?:,\d{3})*(?:\.\d+)?)(?P<suffix>k|m)?\b",
+    re.IGNORECASE,
+)
+_NEGATED_PATTERN = re.compile(r"\b(?:not|no|never|without)\b", re.IGNORECASE)
 _CONTEXT_MARKERS = (
     "salary",
     "full-time",
@@ -70,6 +83,7 @@ def verify_findings(
     old_facts = _facts_by_evidence(old.facts)
     new_facts = _facts_by_evidence(new.facts)
     alignments = align_inventories(old, new)
+    deterministic_candidates = tuple(detect_changes(old, new, alignments))
     findings = tuple(sorted(batch.findings, key=lambda item: item.finding_id))
     coverage = _coverage_ledger(old, new, batch, findings, alignments)
 
@@ -79,6 +93,7 @@ def verify_findings(
         batch,
         alignments,
         findings,
+        deterministic_candidates,
     )
     accepted: list[AssessedFinding] = []
     for finding in findings:
@@ -88,6 +103,7 @@ def verify_findings(
             new_evidence,
             old_facts,
             new_facts,
+            deterministic_candidates,
         )
         issues.extend(finding_issues)
         if not finding_issues:
@@ -109,6 +125,7 @@ def _verify_finding(
     new_evidence: dict[str, EvidenceRef],
     old_facts: dict[str, tuple[BenefitFact, ...]],
     new_facts: dict[str, tuple[BenefitFact, ...]],
+    deterministic_candidates: tuple[CandidateFinding, ...],
 ) -> list[VerificationIssue]:
     issues: list[VerificationIssue] = []
     if finding.evidence_status is EvidenceStatus.MISSING:
@@ -145,8 +162,9 @@ def _verify_finding(
             )
         )
 
-    if finding.change_type in {ChangeType.ADDED, ChangeType.REMOVED} and (
-        "absence-search" not in finding.detector_sources
+    if finding.change_type in {ChangeType.ADDED, ChangeType.REMOVED} and not any(
+        _matches_absence_candidate(finding, candidate)
+        for candidate in deterministic_candidates
     ):
         issues.append(
             _issue(
@@ -231,10 +249,10 @@ def _value_supported(
     if any(_contains_normalized(candidate, expected) for candidate in candidates):
         return True
 
-    expected_numbers = _number_signature(value)
-    if not expected_numbers:
+    expected_numbers = _numeric_signature(value)
+    if expected_numbers is None:
         return False
-    return any(expected_numbers == _number_signature(candidate) for candidate in candidates)
+    return any(expected_numbers == _numeric_signature(candidate) for candidate in candidates)
 
 
 def _table_context_issue(
@@ -259,6 +277,18 @@ def _table_context_issue(
             )
         searchable_context = _normalized_text(" ".join((*labels, fact_context)))
         affected = _normalized_text(finding.affected_population)
+        claim_salary = _salary_signature(finding.affected_population)
+        context_salaries = {
+            signature
+            for signature in (_salary_signature(searchable_context),)
+            if signature is not None
+        }
+        if claim_salary is not None and claim_salary not in context_salaries:
+            return _issue(
+                "incomplete_table_context",
+                finding,
+                f"table evidence {item.evidence_id} does not match the claimed salary band",
+            )
         if _SALARY_PATTERN.search(finding.affected_population) and not _SALARY_PATTERN.search(
             searchable_context
         ):
@@ -341,6 +371,7 @@ def _coverage_issues(
     batch: AssessmentBatch,
     alignments: Iterable[SectionAlignment],
     findings: tuple[AssessedFinding, ...],
+    deterministic_candidates: tuple[CandidateFinding, ...],
 ) -> list[VerificationIssue]:
     issues: list[VerificationIssue] = []
     for inventory in (old, new):
@@ -375,6 +406,16 @@ def _coverage_issues(
             )
         )
 
+    if not batch.packets or not batch.findings:
+        issues.append(
+            VerificationIssue(
+                code="missing_assessment_coverage",
+                finding_id=None,
+                severity=Materiality.CRITICAL,
+                message="assessment contains no positive packet and finding coverage",
+            )
+        )
+
     for alignment in alignments:
         if alignment.status is AlignmentStatus.AMBIGUOUS and _alignment_has_benefit(old, new, alignment):
             issues.append(
@@ -395,9 +436,10 @@ def _coverage_issues(
             )
             relevant = any(
                 finding.change_type is expected_change
-                and "absence-search" in finding.detector_sources
-                and _finding_touches_alignment(finding, alignment, old, new)
+                and _matches_absence_candidate(finding, candidate)
+                and _candidate_touches_alignment(candidate, alignment, old, new)
                 for finding in findings
+                for candidate in deterministic_candidates
             )
             if not relevant:
                 issues.append(
@@ -454,8 +496,8 @@ def _alignment_evidence_ids(
     return result
 
 
-def _finding_touches_alignment(
-    finding: AssessedFinding,
+def _candidate_touches_alignment(
+    finding: CandidateFinding,
     alignment: SectionAlignment,
     old: DocumentInventory,
     new: DocumentInventory,
@@ -465,6 +507,30 @@ def _finding_touches_alignment(
             _alignment_evidence_ids(old, new, alignment)
         )
     )
+
+
+def _matches_absence_candidate(
+    finding: AssessedFinding,
+    candidate: CandidateFinding,
+) -> bool:
+    return (
+        "absence-search" in candidate.detector_sources
+        and finding.change_type is candidate.change_type
+        and _claim_values_equal(finding.old_value, candidate.old_value)
+        and _claim_values_equal(finding.new_value, candidate.new_value)
+        and tuple(sorted(finding.old_evidence_ids)) == tuple(sorted(candidate.old_evidence_ids))
+        and tuple(sorted(finding.new_evidence_ids)) == tuple(sorted(candidate.new_evidence_ids))
+    )
+
+
+def _claim_values_equal(left: str | None, right: str | None) -> bool:
+    if left is None or right is None:
+        return left is right
+    if _normalized_text(left) == _normalized_text(right):
+        return True
+    left_numeric = _numeric_signature(left)
+    right_numeric = _numeric_signature(right)
+    return left_numeric is not None and left_numeric == right_numeric
 
 
 def _facts_by_evidence(facts: Iterable[BenefitFact]) -> dict[str, tuple[BenefitFact, ...]]:
@@ -487,12 +553,20 @@ def _contains_normalized(candidate: str, expected: str) -> bool:
     if match is None:
         return False
     prefix = candidate_text[: match.start()]
-    return re.search(r"\b(?:not|no|never|without)\s*$", prefix) is None
+    return re.search(r"\b(?:not|no|never|without)\b[\W_]*$", prefix) is None
 
 
-def _number_signature(value: str) -> tuple[str, ...]:
-    values: list[str] = []
-    for raw in _NUMBER_PATTERN.findall(value):
+def _numeric_signature(value: str) -> tuple[bool, tuple[tuple[str, str], ...]] | None:
+    values: list[tuple[str, str]] = []
+    for match in _NUMERIC_TOKEN_PATTERN.finditer(value):
+        if match.group("currency") is not None:
+            unit = "currency"
+        elif match.group("percent") is not None:
+            unit = "percent"
+        else:
+            unit = "number"
+        raw = match.group(0)
+        raw = re.sub(r"[^0-9.,]", "", raw)
         try:
             number = Decimal(raw.replace(",", "")).normalize()
         except InvalidOperation:
@@ -500,8 +574,26 @@ def _number_signature(value: str) -> tuple[str, ...]:
         text = format(number, "f")
         if "." in text:
             text = text.rstrip("0").rstrip(".")
-        values.append(text or "0")
-    return tuple(values)
+        values.append((unit, text or "0"))
+    if not values:
+        return None
+    return _NEGATED_PATTERN.search(value) is not None, tuple(values)
+
+
+def _salary_signature(value: str) -> tuple[str, str] | None:
+    match = _SALARY_BAND_PATTERN.search(value)
+    if match is None:
+        return None
+    amount = Decimal(match.group("amount").replace(",", ""))
+    suffix = (match.group("suffix") or "").lower()
+    if suffix == "k":
+        amount *= 1_000
+    elif suffix == "m":
+        amount *= 1_000_000
+    text = format(amount.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return match.group("operator"), text
 
 
 def _issue(code: str, finding: AssessedFinding, message: str) -> VerificationIssue:
