@@ -99,6 +99,7 @@
       "old_pages": [],
       "new_pages": [3, 13],
       "requires_old_absence_search": true,
+      "absence_search_terms": ["carrum", "health"],
       "review_status": "provisional_machine_assisted"
     },
     {
@@ -112,6 +113,7 @@
       "old_pages": [],
       "new_pages": [3, 14],
       "requires_old_absence_search": true,
+      "absence_search_terms": ["oshi", "health"],
       "review_status": "provisional_machine_assisted"
     },
     {
@@ -137,6 +139,7 @@
       "old_pages": [],
       "new_pages": [4],
       "requires_old_absence_search": true,
+      "absence_search_terms": ["maintenance", "medication", "no cost"],
       "review_status": "provisional_machine_assisted"
     },
     {
