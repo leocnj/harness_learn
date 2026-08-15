@@ -189,6 +189,60 @@ def test_bare_numeric_claim_does_not_match_negated_currency_evidence() -> None:
     assert result.complete is False
 
 
+def test_bare_numeric_claim_does_not_use_currency_substring_match() -> None:
+    old, new = paired_inventory(old_excerpt="$10", new_excerpt="limit is $500")
+    finding = assessed_finding(
+        finding_id="finding-limit",
+        old_value="$10",
+        new_value="500",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "unsupported_new_value"
+    assert result.complete is False
+
+
+def test_bare_numeric_claim_does_not_match_percent_unit() -> None:
+    old, new = paired_inventory(old_excerpt="$10", new_excerpt="500%")
+    finding = assessed_finding(
+        finding_id="finding-rate",
+        old_value="$10",
+        new_value="500",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "unsupported_new_value"
+    assert result.complete is False
+
+
+def test_numeric_support_requires_compatible_qualifiers() -> None:
+    old, new = paired_inventory(old_excerpt="$10", new_excerpt="$500 after deductible")
+    finding = assessed_finding(
+        finding_id="finding-deductible",
+        old_value="$10",
+        new_value="$500 before deductible",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "unsupported_new_value"
+    assert result.complete is False
+
+
 def test_partial_high_finding_is_not_retained_as_verified() -> None:
     old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
     finding = assessed_finding(
@@ -254,6 +308,93 @@ def test_table_evidence_requires_exact_salary_threshold_context() -> None:
         old_evidence_ids=("old-cell",),
         new_evidence_ids=("new-cell",),
         affected_population="salary < $50k, employee only",
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "incomplete_table_context"
+    assert result.complete is False
+
+
+def test_table_evidence_requires_exact_plan_tier_context() -> None:
+    old, new = paired_inventory(
+        old_excerpt="$500",
+        new_excerpt="$600",
+        table_context=TableContext(
+            table_id="medical-premium",
+            row_index=1,
+            column_index=1,
+            row_labels=("Premium",),
+            column_labels=("PPO 1250 In-Network",),
+        ),
+    )
+    finding = assessed_finding(
+        finding_id="finding-plan",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        affected_population="PPO 2250, in-network, employee only",
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "incomplete_table_context"
+    assert result.complete is False
+
+
+def test_table_evidence_requires_exact_network_context() -> None:
+    old, new = paired_inventory(
+        old_excerpt="$500",
+        new_excerpt="$600",
+        table_context=TableContext(
+            table_id="medical-premium",
+            row_index=1,
+            column_index=1,
+            row_labels=("Premium",),
+            column_labels=("PPO 1250 Out-of-Network",),
+        ),
+    )
+    finding = assessed_finding(
+        finding_id="finding-network",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        affected_population="PPO 1250, in-network, employee only",
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "incomplete_table_context"
+    assert result.complete is False
+
+
+def test_table_evidence_requires_exact_population_context() -> None:
+    old, new = paired_inventory(
+        old_excerpt="$500",
+        new_excerpt="$600",
+        table_context=TableContext(
+            table_id="medical-premium",
+            row_index=1,
+            column_index=1,
+            row_labels=("Premium",),
+            column_labels=("PPO 1250 In-Network Family",),
+        ),
+    )
+    finding = assessed_finding(
+        finding_id="finding-population",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        affected_population="PPO 1250, in-network, employee only",
         materiality=Materiality.HIGH,
     )
 
@@ -347,6 +488,47 @@ def test_recomputed_absence_provenance_retains_removal() -> None:
     assert result.complete is True
 
 
+def test_absence_provenance_requires_matching_benefit_category() -> None:
+    old, new = paired_inventory(old_excerpt="covered", new_excerpt="covered")
+    new = new.model_copy(update={"sections": (), "facts": (), "evidence": ()})
+    finding = assessed_finding(
+        finding_id="finding-removed",
+        old_value="covered",
+        new_value=None,
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=(),
+        change_type=ChangeType.REMOVED,
+        materiality=Materiality.CRITICAL,
+    ).model_copy(update={"benefit_category": "funding"})
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert any(issue.code == "missing_absence_search" for issue in result.issues)
+    assert result.complete is False
+
+
+def test_absence_provenance_requires_matching_affected_population() -> None:
+    old, new = paired_inventory(old_excerpt="covered", new_excerpt="covered")
+    new = new.model_copy(update={"sections": (), "facts": (), "evidence": ()})
+    finding = assessed_finding(
+        finding_id="finding-removed",
+        old_value="covered",
+        new_value=None,
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=(),
+        change_type=ChangeType.REMOVED,
+        affected_population="spouse only",
+        materiality=Materiality.CRITICAL,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert any(issue.code == "missing_absence_search" for issue in result.issues)
+    assert result.complete is False
+
+
 def test_image_only_page_forces_incomplete() -> None:
     old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600", old_image_only=True)
     finding = assessed_finding(
@@ -408,6 +590,16 @@ def test_empty_assessment_batch_is_incomplete_for_matched_benefit_sections() -> 
     assert any(issue.code == "missing_assessment_coverage" for issue in result.issues)
 
 
+def test_complete_packet_with_no_findings_is_valid_no_change_comparison() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$500")
+
+    result = verify_findings(old, new, no_change_batch())
+
+    assert result.findings == ()
+    assert result.issues == ()
+    assert result.complete is True
+
+
 def batch_for(
     finding: AssessedFinding,
     *,
@@ -432,6 +624,23 @@ def batch_for(
 
 def empty_batch() -> AssessmentBatch:
     return AssessmentBatch(packets=(), findings=(), complete=True)
+
+
+def no_change_batch() -> AssessmentBatch:
+    return AssessmentBatch(
+        packets=(
+            PacketResult(
+                packet_id="packet-medical-1",
+                complete=True,
+                findings=(),
+                error_code=None,
+                session_id="session-1",
+                stats={},
+            ),
+        ),
+        findings=(),
+        complete=True,
+    )
 
 
 def assessed_finding(

@@ -32,27 +32,29 @@ _NUMERIC_TOKEN_PATTERN = re.compile(
     r"|(?P<number>(?<![A-Za-z])\d+(?:,\d{3})*(?:\.\d+)?)",
     re.IGNORECASE,
 )
-_SALARY_PATTERN = re.compile(r"\bsalary\b|\$\s*\d|\b\d+\s*k\b|[<>]=?\s*\$", re.IGNORECASE)
 _SALARY_BAND_PATTERN = re.compile(
     r"\bsalary\b(?:\s+(?:band|range))?\s*(?P<operator><=|>=|<|>)\s*\$?\s*"
     r"(?P<amount>\d+(?:,\d{3})*(?:\.\d+)?)(?P<suffix>k|m)?\b",
     re.IGNORECASE,
 )
 _NEGATED_PATTERN = re.compile(r"\b(?:not|no|never|without)\b", re.IGNORECASE)
-_CONTEXT_MARKERS = (
-    "salary",
-    "full-time",
-    "full time",
-    "part-time",
-    "part time",
-    "employee",
-    "spouse",
-    "family",
-    "ppo",
-    "hdhp",
-    "hsa",
-    "hra",
-    "fsa",
+_PLAN_PATTERN = re.compile(
+    r"\b(?:ppo|hdhp|hsa|hra|fsa)(?:\s+\d+(?:,\d{3})*(?:\.\d+)?)?\b",
+    re.IGNORECASE,
+)
+_NETWORK_PATTERN = re.compile(r"\b(?:out[- ]of[- ]network|in[- ]network)\b", re.IGNORECASE)
+_POPULATION_PATTERN = re.compile(
+    r"\b(?:employee\s+only|spouse\s+only|employee|spouse|family|dependents?|full[- ]time|part[- ]time)\b",
+    re.IGNORECASE,
+)
+_DEDUCTIBLE_PATTERN = re.compile(r"\b(?:before|after)\s+deductible\b", re.IGNORECASE)
+_TIER_PATTERN = re.compile(r"\b(?:tier|level)\s+\d+\b", re.IGNORECASE)
+_DIMENSION_PATTERNS = (
+    ("plan", _PLAN_PATTERN),
+    ("network", _NETWORK_PATTERN),
+    ("population", _POPULATION_PATTERN),
+    ("deductible", _DEDUCTIBLE_PATTERN),
+    ("tier", _TIER_PATTERN),
 )
 _HARD_MATERIALITIES = {Materiality.HIGH, Materiality.CRITICAL}
 _CHANGE_WITH_OLD_SUPPORT = {
@@ -236,23 +238,36 @@ def _value_supported(
     evidence: Iterable[EvidenceRef],
     facts: Iterable[BenefitFact],
 ) -> bool:
-    candidates = [item.excerpt for item in evidence]
+    support_candidates: list[tuple[str, str]] = [
+        (item.excerpt, item.excerpt)
+        for item in evidence
+    ]
     for fact in facts:
-        candidates.extend(
-            candidate
-            for candidate in (fact.raw_value, fact.normalized_value, *fact.qualifiers)
+        fact_context = " ".join((fact.context, *fact.qualifiers))
+        support_candidates.extend(
+            (candidate, fact_context)
+            for candidate in (fact.raw_value, fact.normalized_value)
             if candidate is not None
         )
+        support_candidates.extend((qualifier, qualifier) for qualifier in fact.qualifiers)
+
+    expected_numbers = _numeric_signature(value)
+    if expected_numbers is not None:
+        expected_qualifiers = _dimension_values(value)
+        return any(
+            expected_numbers == _numeric_signature(candidate)
+            and _qualifiers_compatible(
+                expected_qualifiers,
+                _dimension_values(f"{candidate} {candidate_context}"),
+            )
+            for candidate, candidate_context in support_candidates
+        )
+
+    candidates = [candidate for candidate, _ in support_candidates]
     expected = _normalized_text(value)
     if any(expected == _normalized_text(candidate) for candidate in candidates):
         return True
-    if any(_contains_normalized(candidate, expected) for candidate in candidates):
-        return True
-
-    expected_numbers = _numeric_signature(value)
-    if expected_numbers is None:
-        return False
-    return any(expected_numbers == _numeric_signature(candidate) for candidate in candidates)
+    return any(_contains_normalized(candidate, expected) for candidate in candidates)
 
 
 def _table_context_issue(
@@ -275,35 +290,28 @@ def _table_context_issue(
                 finding,
                 f"table evidence {item.evidence_id} lacks row and column labels",
             )
-        searchable_context = _normalized_text(" ".join((*labels, fact_context)))
-        affected = _normalized_text(finding.affected_population)
-        claim_salary = _salary_signature(finding.affected_population)
-        context_salaries = {
-            signature
-            for signature in (_salary_signature(searchable_context),)
-            if signature is not None
-        }
-        if claim_salary is not None and claim_salary not in context_salaries:
+        label_context = _normalized_text(" ".join(labels))
+        claim_dimensions = _dimension_values(finding.affected_population)
+        label_dimensions = _dimension_values(label_context)
+        fact_dimensions = _dimension_values(fact_context)
+        for dimension, expected_values in claim_dimensions.items():
+            label_values = label_dimensions.get(dimension, set())
+            fact_values = fact_dimensions.get(dimension, set())
+            if label_values and expected_values.issubset(label_values):
+                continue
+            if (
+                dimension == "plan"
+                and label_values == {"ppo"}
+                and expected_values.issubset(fact_values)
+            ):
+                continue
+            if not label_values and expected_values.issubset(fact_values):
+                continue
             return _issue(
                 "incomplete_table_context",
                 finding,
-                f"table evidence {item.evidence_id} does not match the claimed salary band",
+                f"table evidence {item.evidence_id} does not match {dimension} context",
             )
-        if _SALARY_PATTERN.search(finding.affected_population) and not _SALARY_PATTERN.search(
-            searchable_context
-        ):
-            return _issue(
-                "incomplete_table_context",
-                finding,
-                f"table evidence {item.evidence_id} omits the salary-band dimension",
-            )
-        for marker in _CONTEXT_MARKERS:
-            if marker in affected and marker not in searchable_context:
-                return _issue(
-                    "incomplete_table_context",
-                    finding,
-                    f"table evidence {item.evidence_id} omits context dimension {marker!r}",
-                )
     return None
 
 
@@ -373,6 +381,7 @@ def _coverage_issues(
     findings: tuple[AssessedFinding, ...],
     deterministic_candidates: tuple[CandidateFinding, ...],
 ) -> list[VerificationIssue]:
+    alignment_values = tuple(alignments)
     issues: list[VerificationIssue] = []
     for inventory in (old, new):
         for page in inventory.document.pages:
@@ -406,17 +415,23 @@ def _coverage_issues(
             )
         )
 
-    if not batch.packets or not batch.findings:
+    has_benefit_content = any(
+        _alignment_has_benefit(old, new, alignment)
+        for alignment in alignment_values
+    )
+    if (not batch.packets and has_benefit_content) or (
+        batch.packets and not batch.findings and deterministic_candidates
+    ):
         issues.append(
             VerificationIssue(
                 code="missing_assessment_coverage",
                 finding_id=None,
                 severity=Materiality.CRITICAL,
-                message="assessment contains no positive packet and finding coverage",
+                message="assessment coverage is missing for benefit content or deterministic candidates",
             )
         )
 
-    for alignment in alignments:
+    for alignment in alignment_values:
         if alignment.status is AlignmentStatus.AMBIGUOUS and _alignment_has_benefit(old, new, alignment):
             issues.append(
                 VerificationIssue(
@@ -515,7 +530,9 @@ def _matches_absence_candidate(
 ) -> bool:
     return (
         "absence-search" in candidate.detector_sources
+        and finding.benefit_category == candidate.benefit_category
         and finding.change_type is candidate.change_type
+        and _population_compatible(finding.affected_population, candidate.affected_population)
         and _claim_values_equal(finding.old_value, candidate.old_value)
         and _claim_values_equal(finding.new_value, candidate.new_value)
         and tuple(sorted(finding.old_evidence_ids)) == tuple(sorted(candidate.old_evidence_ids))
@@ -530,7 +547,22 @@ def _claim_values_equal(left: str | None, right: str | None) -> bool:
         return True
     left_numeric = _numeric_signature(left)
     right_numeric = _numeric_signature(right)
-    return left_numeric is not None and left_numeric == right_numeric
+    return (
+        left_numeric is not None
+        and left_numeric == right_numeric
+        and _dimension_values(left) == _dimension_values(right)
+    )
+
+
+def _population_compatible(claim: str, candidate: str) -> bool:
+    claim_dimensions = _dimension_values(claim)
+    candidate_dimensions = _dimension_values(candidate)
+    if claim_dimensions:
+        return all(
+            values.issubset(candidate_dimensions.get(dimension, set()))
+            for dimension, values in claim_dimensions.items()
+        )
+    return _normalized_text(claim) == _normalized_text(candidate)
 
 
 def _facts_by_evidence(facts: Iterable[BenefitFact]) -> dict[str, tuple[BenefitFact, ...]]:
@@ -554,6 +586,32 @@ def _contains_normalized(candidate: str, expected: str) -> bool:
         return False
     prefix = candidate_text[: match.start()]
     return re.search(r"\b(?:not|no|never|without)\b[\W_]*$", prefix) is None
+
+
+def _dimension_values(value: str) -> dict[str, set[str]]:
+    normalized = _normalized_text(value)
+    dimensions: dict[str, set[str]] = {}
+    for dimension, pattern in _DIMENSION_PATTERNS:
+        matches = {
+            _normalized_text(match.group(0)).replace("-", " ")
+            for match in pattern.finditer(normalized)
+        }
+        if matches:
+            dimensions[dimension] = {item.replace(" ", "-") for item in matches}
+    salary = _salary_signature(normalized)
+    if salary is not None:
+        dimensions["salary"] = {f"{salary[0]} {salary[1]}"}
+    return dimensions
+
+
+def _qualifiers_compatible(
+    expected: dict[str, set[str]],
+    candidate: dict[str, set[str]],
+) -> bool:
+    return all(
+        values.issubset(candidate.get(dimension, set()))
+        for dimension, values in expected.items()
+    )
 
 
 def _numeric_signature(value: str) -> tuple[bool, tuple[tuple[str, str], ...]] | None:
