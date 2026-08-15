@@ -612,6 +612,23 @@ def _coverage_issues(
                 )
 
     for packet in batch.packets:
+        packet_finding_ids = tuple(finding.finding_id for finding in packet.findings)
+        for warning in packet.warnings:
+            finding_context = (
+                f"; findings: {', '.join(packet_finding_ids)}"
+                if packet_finding_ids
+                else ""
+            )
+            issues.append(
+                VerificationIssue(
+                    code="packet_warning",
+                    finding_id=packet_finding_ids[0] if len(packet_finding_ids) == 1 else None,
+                    severity=Materiality.LOW,
+                    message=(
+                        f"assessment packet {packet.packet_id} warning{finding_context}: {warning}"
+                    ),
+                )
+            )
         if not packet.complete:
             issues.append(
                 VerificationIssue(

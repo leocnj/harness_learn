@@ -938,6 +938,31 @@ def test_complete_packet_with_no_findings_is_valid_no_change_comparison() -> Non
     assert result.complete is True
 
 
+def test_complete_packet_warning_is_visible_without_forcing_incomplete() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$500")
+    batch = no_change_batch().model_copy(
+        update={
+            "packets": (
+                no_change_batch().packets[0].model_copy(
+                    update={"warnings": ("schema_repair_attempted",)}
+                ),
+            ),
+        }
+    )
+
+    result = verify_findings(old, new, batch)
+
+    assert result.complete is True
+    assert any(
+        issue.code == "packet_warning"
+        and issue.severity is Materiality.LOW
+        and issue.finding_id is None
+        and "packet-medical-1" in issue.message
+        and "schema_repair_attempted" in issue.message
+        for issue in result.issues
+    )
+
+
 def test_empty_inventory_is_incomplete_without_inventory_coverage() -> None:
     old, new = paired_inventory(old_excerpt="$500", new_excerpt="$500")
     old = coverage_missing_inventory(old)
