@@ -55,6 +55,7 @@ def detect_changes(
     all_new_facts = tuple(new.facts)
     old_evidence = {item.evidence_id: item for item in old.evidence}
     new_evidence = {item.evidence_id: item for item in new.evidence}
+    coverage_complete = old.document.complete and new.document.complete
 
     candidates: list[CandidateFinding] = []
     for alignment in sorted(alignments, key=lambda item: item.alignment_id):
@@ -74,6 +75,7 @@ def detect_changes(
                     all_new_facts,
                     old_evidence,
                     new_evidence,
+                    coverage_complete,
                 )
             )
             candidates.extend(
@@ -84,23 +86,30 @@ def detect_changes(
                     new_facts.get(new_section.section_id, ()),
                     old_evidence,
                     new_evidence,
+                    coverage_complete,
                 )
             )
         elif alignment.status is AlignmentStatus.NEW_ONLY and new_section is not None:
+            if not coverage_complete:
+                continue
             candidate = _section_addition(
                 new_section,
                 new_facts.get(new_section.section_id, ()),
                 alignment,
                 new_evidence,
+                coverage_complete,
             )
             if candidate is not None:
                 candidates.append(candidate)
         elif alignment.status is AlignmentStatus.OLD_ONLY and old_section is not None:
+            if not coverage_complete:
+                continue
             candidate = _section_removal(
                 old_section,
                 old_facts.get(old_section.section_id, ()),
                 alignment,
                 old_evidence,
+                coverage_complete,
             )
             if candidate is not None:
                 candidates.append(candidate)
@@ -117,6 +126,7 @@ def _diff_aligned_sections(
     all_new_facts: tuple[BenefitFact, ...],
     old_evidence: dict[str, EvidenceRef],
     new_evidence: dict[str, EvidenceRef],
+    coverage_complete: bool,
 ) -> list[CandidateFinding]:
     pairs, unmatched_old, unmatched_new = _match_facts(
         old_facts,
@@ -134,12 +144,15 @@ def _diff_aligned_sections(
             new_fact,
             old_evidence,
             new_evidence,
+            coverage_complete,
         )
         if candidate is not None:
             candidates.append(candidate)
 
     for fact in unmatched_old:
-        if not _fact_is_absent(fact, all_new_facts):
+        if not coverage_complete or not _fact_is_absent(fact, all_new_facts):
+            continue
+        if not _fact_evidence_ids_valid(fact, old_evidence):
             continue
         candidates.append(
             _fact_addition_or_removal(
@@ -153,7 +166,9 @@ def _diff_aligned_sections(
         )
 
     for fact in unmatched_new:
-        if not _fact_is_absent(fact, all_old_facts):
+        if not coverage_complete or not _fact_is_absent(fact, all_old_facts):
+            continue
+        if not _fact_evidence_ids_valid(fact, new_evidence):
             continue
         candidates.append(
             _fact_addition_or_removal(
@@ -222,7 +237,9 @@ def _fact_match_score(
         score += 20
     elif old_fact.value_type in _NUMERIC_TYPES and new_fact.value_type in _NUMERIC_TYPES:
         score += 10
-    if _evidence_location_signature(old_fact, old_evidence) == _evidence_location_signature(
+    old_location = _evidence_location_signature(old_fact, old_evidence)
+    new_location = _evidence_location_signature(new_fact, new_evidence)
+    if old_location == new_location or _evidence_location_anchor(old_fact, old_evidence) == _evidence_location_anchor(
         new_fact, new_evidence
     ):
         score += 10
@@ -236,15 +253,29 @@ def _fact_change(
     new_fact: BenefitFact,
     old_evidence: dict[str, EvidenceRef],
     new_evidence: dict[str, EvidenceRef],
+    coverage_complete: bool,
 ) -> CandidateFinding | None:
+    if not _fact_evidence_ids_valid(old_fact, old_evidence) or not _fact_evidence_ids_valid(
+        new_fact, new_evidence
+    ):
+        return None
+    context_changed = _normalize_context(old_fact.context) != _normalize_context(new_fact.context)
     if _facts_semantically_equal(old_fact, new_fact):
         return None
 
     old_value = _display_value(old_fact)
     new_value = _display_value(new_fact)
     tags = _change_tags(old_section, new_section, old_fact, new_fact, old_value, new_value)
-    change_type = _change_type(old_fact, new_fact, old_value, new_value)
+    if context_changed and _fact_values_and_qualifiers_equal(old_fact, new_fact):
+        change_type = ChangeType.TEXT_CHANGED
+        tags = tuple(sorted(set(tags) | {"context_changed"}))
+    else:
+        change_type = _change_type(old_fact, new_fact, old_value, new_value)
     sources = {"fact-diff"}
+    if context_changed:
+        sources.add("context-diff")
+    if not coverage_complete:
+        sources.add("coverage-incomplete")
     if change_type is ChangeType.QUALIFIER_CHANGED:
         sources.add("qualifier-diff")
     if change_type is ChangeType.ENTITY_CHANGED:
@@ -305,7 +336,10 @@ def _section_addition(
     facts: tuple[BenefitFact, ...],
     alignment: SectionAlignment,
     evidence: dict[str, EvidenceRef],
+    coverage_complete: bool,
 ) -> CandidateFinding | None:
+    if not coverage_complete:
+        return None
     evidence_ids = _section_evidence_ids(section, facts, evidence)
     if not evidence_ids or not alignment.absence_search_terms:
         return None
@@ -331,7 +365,10 @@ def _section_removal(
     facts: tuple[BenefitFact, ...],
     alignment: SectionAlignment,
     evidence: dict[str, EvidenceRef],
+    coverage_complete: bool,
 ) -> CandidateFinding | None:
+    if not coverage_complete:
+        return None
     evidence_ids = _section_evidence_ids(section, facts, evidence)
     if not evidence_ids or not alignment.absence_search_terms:
         return None
@@ -359,6 +396,7 @@ def _diff_section_entities(
     new_facts: tuple[BenefitFact, ...],
     old_evidence: dict[str, EvidenceRef],
     new_evidence: dict[str, EvidenceRef],
+    coverage_complete: bool,
 ) -> list[CandidateFinding]:
     old_entities = {_normalize_entity(value): value for value in old_section.entity_names}
     new_entities = {_normalize_entity(value): value for value in new_section.entity_names}
@@ -393,7 +431,10 @@ def _diff_section_entities(
             old_evidence_ids=old_ids,
             new_evidence_ids=new_ids,
             affected_population=_section_context(old_section, new_section, old_facts, new_facts),
-            detector_sources=("entity-diff", "section-diff"),
+            detector_sources=(
+                "coverage-incomplete" if not coverage_complete else "entity-diff",
+                "section-diff",
+            ),
         )
     ]
 
@@ -445,6 +486,15 @@ def _facts_by_section(inventory: DocumentInventory) -> dict[str, tuple[BenefitFa
 
 
 def _facts_semantically_equal(old_fact: BenefitFact, new_fact: BenefitFact) -> bool:
+    return (
+        _semantic_value(old_fact) == _semantic_value(new_fact)
+        and _normalized_qualifiers(old_fact) == _normalized_qualifiers(new_fact)
+        and old_fact.value_type == new_fact.value_type
+        and _normalize_context(old_fact.context) == _normalize_context(new_fact.context)
+    )
+
+
+def _fact_values_and_qualifiers_equal(old_fact: BenefitFact, new_fact: BenefitFact) -> bool:
     return (
         _semantic_value(old_fact) == _semantic_value(new_fact)
         and _normalized_qualifiers(old_fact) == _normalized_qualifiers(new_fact)
@@ -501,12 +551,7 @@ def _is_qualifier_change(old_fact: BenefitFact, new_fact: BenefitFact) -> bool:
 def _is_entity_fact(old_fact: BenefitFact, new_fact: BenefitFact) -> bool:
     if old_fact.value_type == "vendor" or new_fact.value_type == "vendor":
         return True
-    if _ENTITY_LABEL_PATTERN.search(old_fact.label) or _ENTITY_LABEL_PATTERN.search(new_fact.label):
-        return True
-    return any(
-        token in f"{old_fact.context} {new_fact.context}".lower()
-        for token in ("network=", "vendor=", "plan=")
-    ) and not _is_qualifier_change(old_fact, new_fact)
+    return bool(_ENTITY_LABEL_PATTERN.search(old_fact.label) or _ENTITY_LABEL_PATTERN.search(new_fact.label))
 
 
 def _change_tags(
@@ -540,9 +585,12 @@ def _change_tags(
         tags.add("coinsurance")
     if any(term in text for term in ("out-of-pocket maximum", "out of pocket maximum", "oop max")):
         tags.add("oop_max")
-    if "network" in text:
+    if "network" in f"{old_section.heading} {new_section.heading} {fact.label}".lower():
         tags.add("network")
-    if any(term in text for term in ("administrator", "carrier", "vendor", "formulary")) or fact.value_type == "vendor":
+    if any(
+        term in f"{old_section.heading} {new_section.heading} {fact.label}".lower()
+        for term in ("administrator", "carrier", "vendor", "formulary")
+    ) or fact.value_type == "vendor":
         tags.add("vendor_rename")
     if any(term in text for term in ("contribution limit", "contribution maximum", "hsa limit", "fsa limit")):
         tags.add("contribution_limit")
@@ -567,6 +615,12 @@ def _change_tags(
         tags.add("funding_reduction")
     if _is_eligibility_loss(old_value, new_value, old_section, new_section):
         tags.add("eligibility_loss")
+    if old_fact is not None and new_fact is not None and _normalize_context(old_fact.context) != _normalize_context(new_fact.context):
+        tags.add("context_changed")
+        if _context_dimension(old_fact.context, "population") != _context_dimension(new_fact.context, "population"):
+            tags.add("population_changed")
+        if _context_dimension(old_fact.context, "plan") != _context_dimension(new_fact.context, "plan"):
+            tags.add("plan_changed")
     return tuple(sorted(tags))
 
 
@@ -577,6 +631,8 @@ def _section_tags(section: BenefitSection, facts: tuple[BenefitFact, ...], *, ad
         tags.add("plan_removed" if not added else "plan_added")
     if _is_eligibility_section(section):
         tags.add("eligibility_loss" if not added else "eligibility_added")
+    if not added and section.category == "coverage":
+        tags.add("coverage_removed")
     if "network" in text:
         tags.add("network")
     if any(term in text for term in ("vendor", "administrator", "carrier")) or section.entity_names:
@@ -594,7 +650,13 @@ def _section_evidence_ids(
     ids = list(section.evidence_ids)
     for fact in facts:
         ids.extend(fact.evidence_ids)
-    return _unique_tuple(item for item in ids if item in evidence or item)
+    if not ids or any(evidence_id not in evidence for evidence_id in ids):
+        return ()
+    return _unique_tuple(ids)
+
+
+def _fact_evidence_ids_valid(fact: BenefitFact, evidence: dict[str, EvidenceRef]) -> bool:
+    return bool(fact.evidence_ids) and all(evidence_id in evidence for evidence_id in fact.evidence_ids)
 
 
 def _fact_is_absent(fact: BenefitFact, opposite_facts: tuple[BenefitFact, ...]) -> bool:
@@ -692,8 +754,43 @@ def _evidence_location_signature(
         item = evidence.get(evidence_id)
         if item is None:
             continue
+        prefix = (
+            "evidence",
+            item.source_filename,
+            item.source_sha256,
+            str(item.pdf_page),
+            item.printed_page or "",
+            "section",
+            *item.section_path,
+        )
         if item.table_context is not None:
             signatures.append(
+                (
+                    *prefix,
+                    "table",
+                    item.table_context.table_id,
+                    str(item.table_context.row_index),
+                    str(item.table_context.column_index),
+                    *(value.lower() for value in item.table_context.row_labels),
+                    *(value.lower() for value in item.table_context.column_labels),
+                )
+            )
+        else:
+            signatures.append((*prefix, "text"))
+    return tuple(sorted(signatures))
+
+
+def _evidence_location_anchor(
+    fact: BenefitFact,
+    evidence: dict[str, EvidenceRef],
+) -> tuple[tuple[str, ...], ...]:
+    anchors: list[tuple[str, ...]] = []
+    for evidence_id in fact.evidence_ids:
+        item = evidence.get(evidence_id)
+        if item is None:
+            continue
+        if item.table_context is not None:
+            anchors.append(
                 (
                     "table",
                     *(value.lower() for value in item.table_context.row_labels),
@@ -703,8 +800,8 @@ def _evidence_location_signature(
                 )
             )
         else:
-            signatures.append(("text", *(value.lower() for value in item.section_path)))
-    return tuple(sorted(signatures))
+            anchors.append(("text", *(value.lower() for value in item.section_path)))
+    return tuple(sorted(anchors))
 
 
 def _change_type_is_numeric(value_type: str) -> bool:
@@ -739,7 +836,23 @@ def _normalize_label(value: str) -> str:
 
 
 def _normalize_context(value: str) -> str:
+    parts = tuple(
+        _SPACE_PATTERN.sub(" ", part.lower()).strip()
+        for part in value.split("|")
+        if part.strip()
+    )
+    if len(parts) > 1 and all("=" in part for part in parts):
+        return " | ".join(sorted(parts))
     return _SPACE_PATTERN.sub(" ", value.lower()).strip()
+
+
+def _context_dimension(context: str, dimension: str) -> str | None:
+    prefix = f"{dimension}="
+    for part in context.split("|"):
+        cleaned = part.strip()
+        if cleaned.lower().startswith(prefix):
+            return _normalize_context(cleaned[len(prefix) :])
+    return None
 
 
 def _normalize_entity(value: str) -> str:
