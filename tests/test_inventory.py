@@ -113,6 +113,14 @@ def test_repeated_header_footer_suppression_uses_top_bottom_bands_and_ceil_thres
     assert "repeated band text" not in repeated_middle
 
 
+def test_two_page_band_text_requires_actual_recurrence_to_suppress() -> None:
+    one_page_only = _repeated_page_texts(repeated_band_artifact(page_count=2, repeated_pages=(1,), band="top"))
+    two_page_repeat = _repeated_page_texts(repeated_band_artifact(page_count=2, repeated_pages=(1, 2), band="top"))
+
+    assert "repeated band text" not in one_page_only
+    assert "repeated band text" in two_page_repeat
+
+
 def test_taxonomy_vocabulary_is_versioned_and_covers_required_terms() -> None:
     assert BENEFIT_TAXONOMY_VERSION == "2026-08-15"
 
