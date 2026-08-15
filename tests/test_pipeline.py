@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from benefits_compare.contracts import (
+    AssessmentPacket,
+    ComparisonRequest,
+    DataClassification,
+    GeminiPreflight,
+    PacketResult,
+    PipelineResult,
+    RunStatus,
+)
+from benefits_compare.pipeline import run_comparison
+from tests.fixtures.build_pdfs import build_table_pdf
+
+
+class FakeGeminiRunner:
+    def __init__(
+        self,
+        packet_result: Callable[[AssessmentPacket], PacketResult] | PacketResult,
+        *,
+        preflight: GeminiPreflight | None = None,
+    ) -> None:
+        self.packet_result = packet_result
+        self.preflight_result = preflight or GeminiPreflight(
+            complete=True,
+            executable="/usr/local/bin/gemini",
+            version="0.46.0",
+            model="gemini-3.5-flash",
+            error_code=None,
+        )
+        self.calls: list[str] = []
+
+    def preflight(self) -> GeminiPreflight:
+        self.calls.append("preflight")
+        return self.preflight_result
+
+    def run(self, packet: AssessmentPacket) -> PacketResult:
+        self.calls.append(f"assess:{packet.packet_id}")
+        if callable(self.packet_result):
+            return self.packet_result(packet)
+        return self.packet_result.model_copy(update={"packet_id": packet.packet_id})
+
+
+def request_for_fixture_pair(tmp_path: Path, *, output: Path | None = None) -> ComparisonRequest:
+    old = build_table_pdf(tmp_path)
+    new = tmp_path / "new-table.pdf"
+    new.write_bytes(old.read_bytes() + b"\n")
+    return ComparisonRequest(
+        old=str(old),
+        new=str(new),
+        output=str(output or (tmp_path / "out")),
+        classification=DataClassification.APPROVED_INTERNAL,
+        model="gemini-3.5-flash",
+    )
+
+
+def valid_assessment(packet: AssessmentPacket) -> PacketResult:
+    return PacketResult(
+        packet_id=packet.packet_id,
+        complete=True,
+        findings=(),
+        error_code=None,
+        session_id="fake-session",
+        stats={"requests": 1},
+    )
+
+
+def quota_failure(packet: AssessmentPacket) -> PacketResult:
+    return PacketResult(
+        packet_id=packet.packet_id,
+        complete=False,
+        findings=(),
+        error_code="quota_exhausted",
+        session_id="fake-session",
+        stats={},
+    )
+
+
+def test_pipeline_runs_stages_in_order(tmp_path: Path) -> None:
+    request = request_for_fixture_pair(tmp_path)
+    runner = FakeGeminiRunner(valid_assessment)
+
+    result = run_comparison(request, runner)
+
+    assert result.stage_order == (
+        "preflight",
+        "ingest",
+        "inventory",
+        "align",
+        "diff",
+        "assess",
+        "verify",
+        "report",
+    )
+    assert result.run_status is RunStatus.COMPLETE
+    assert [stage.name for stage in result.stages] == list(result.stage_order)
+    assert runner.calls[0] == "preflight"
+    assert (Path(request.output) / "run.json").is_file()
+
+
+def test_model_failure_propagates_to_run_status(tmp_path: Path) -> None:
+    request = request_for_fixture_pair(tmp_path)
+    result = run_comparison(request, FakeGeminiRunner(quota_failure))
+
+    assert result.run_status is RunStatus.INCOMPLETE
+    assert result.assessment is not None
+    assert result.assessment.complete is False
+    assert result.assessment.packets[0].error_code == "quota_exhausted"
+    assert result.verification is not None
+    assert result.verification.complete is False
+
+
+def test_repeated_runs_are_structurally_equivalent(tmp_path: Path) -> None:
+    request = request_for_fixture_pair(tmp_path)
+    first = run_comparison(request, FakeGeminiRunner(valid_assessment))
+    second = run_comparison(request, FakeGeminiRunner(valid_assessment))
+
+    def structural_finding_view(result: PipelineResult) -> object:
+        return (
+            result.run_status,
+            result.stage_order,
+            tuple(result.candidates),
+            tuple(result.verification.findings if result.verification else ()),
+            tuple(result.verification.issues if result.verification else ()),
+            result.verification.coverage if result.verification else None,
+        )
+
+    assert structural_finding_view(first) == structural_finding_view(second)
+
+
+def test_input_rejection_precedes_output_artifacts(tmp_path: Path) -> None:
+    output = tmp_path / "out"
+    request = ComparisonRequest(
+        old=str(tmp_path / "missing-old.pdf"),
+        new=str(tmp_path / "missing-new.pdf"),
+        output=str(output),
+        classification=DataClassification.APPROVED_INTERNAL,
+        model="gemini-3.5-flash",
+    )
+    runner = FakeGeminiRunner(valid_assessment)
+
+    result = run_comparison(request, runner)
+
+    assert result.run_status is RunStatus.INCOMPLETE
+    assert result.stages[0].name == "preflight"
+    assert result.stages[0].error_code == "input_rejected"
+    assert runner.calls == []
+    assert not output.exists()
+
+
+def test_stage_snapshots_are_recoverable_and_safe(tmp_path: Path) -> None:
+    request = request_for_fixture_pair(tmp_path)
+    result = run_comparison(request, FakeGeminiRunner(valid_assessment))
+
+    snapshot_dir = Path(result.metadata["recovery_dir"])
+    snapshots = sorted(snapshot_dir.glob("*.json"))
+    assert snapshots
+    assert {json.loads(path.read_text())["stage"] for path in snapshots} >= {
+        "preflight",
+        "report",
+    }
+    assert all("raw_response" not in path.read_text() for path in snapshots)
+
+
+def test_keyboard_interrupt_writes_incomplete_recovery_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = request_for_fixture_pair(tmp_path)
+
+    class InterruptingRunner(FakeGeminiRunner):
+        def preflight(self) -> GeminiPreflight:
+            raise KeyboardInterrupt
+
+    runner = InterruptingRunner(valid_assessment)
+
+    with pytest.raises(KeyboardInterrupt):
+        run_comparison(request, runner)
+
+    recovery_dirs = list(tmp_path.glob(".benefits-compare-run-*"))
+    assert recovery_dirs
+    metadata = recovery_dirs[0] / "incomplete.json"
+    assert metadata.is_file()
+    assert json.loads(metadata.read_text())["run_status"] == "incomplete"
