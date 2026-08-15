@@ -1,0 +1,494 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from benefits_compare.assess import assess_packets, build_packets
+from benefits_compare.contracts import (
+    AlignmentStatus,
+    AssessedFinding,
+    AssessmentPacket,
+    BenefitFact,
+    BenefitSection,
+    CandidateFinding,
+    ChangeType,
+    DocumentArtifact,
+    DocumentInventory,
+    EvidenceRef,
+    EvidenceStatus,
+    ExtractionStatus,
+    Materiality,
+    PacketResult,
+    PageArtifact,
+    ReviewStatus,
+    SectionAlignment,
+    TableContext,
+)
+
+SOURCE_OLD = "a" * 64
+SOURCE_NEW = "b" * 64
+
+
+def test_packets_never_cross_top_level_benefit_sections() -> None:
+    old, new, alignments, candidates = comparison_fixture()
+
+    packets = build_packets(old, new, alignments, candidates)
+
+    assert all(packet.top_level_section for packet in packets)
+    assert {packet.top_level_section for packet in packets} == {"coverage", "funding"}
+    assert {candidate.finding_id for packet in packets for candidate in packet.candidates} == {
+        candidate.finding_id for candidate in candidates
+    }
+    assert all("candidate_checklist" in packet.rubric.lower() for packet in packets)
+    assert all("absence-search" in packet.rubric.lower() for packet in packets)
+    assert all(
+        packet.response_schema["required"] == ["packet_id", "findings"] for packet in packets
+    )
+
+
+def test_oversized_section_splits_on_subsection_boundary() -> None:
+    old, new, alignments, candidates = oversized_medical_fixture()
+
+    packets = build_packets(old, new, alignments, candidates, max_serialized_chars=40_000)
+
+    assert len(packets) > 1
+    assert all(len(packet.model_dump_json()) <= 40_000 for packet in packets)
+    assert all(packet.top_level_section == "coverage" for packet in packets)
+
+
+def test_table_row_group_keeps_footnote_with_its_row() -> None:
+    old, new, alignments, candidates = table_fixture()
+
+    packets = build_packets(old, new, alignments, candidates, max_serialized_chars=6_500)
+
+    assert len(packets) > 1
+    for packet in packets:
+        evidence_ids = {evidence.evidence_id for evidence in packet.evidence}
+        for evidence in packet.evidence:
+            context = evidence.table_context
+            if context is not None and context.row_index == 1:
+                assert "old-footnote" in evidence_ids or "new-footnote" in evidence_ids
+
+
+def test_candidate_ordering_is_stable() -> None:
+    old, new, alignments, candidates = comparison_fixture()
+
+    first = build_packets(old, new, alignments, candidates)
+    second = build_packets(old, new, tuple(reversed(alignments)), tuple(reversed(candidates)))
+
+    assert [packet.model_dump_json() for packet in first] == [
+        packet.model_dump_json() for packet in second
+    ]
+
+
+def test_omitted_deterministic_candidate_is_retained() -> None:
+    old, new, alignments, candidates = comparison_fixture()
+    packets = build_packets(old, new, alignments, candidates)
+    runner = FakeRunner([complete_result(packet, ()) for packet in packets])
+
+    batch = assess_packets(packets, runner)
+
+    assert batch.complete is True
+    assert {finding.finding_id for finding in batch.findings} == {
+        candidate.finding_id for candidate in candidates
+    }
+    retained = next(
+        finding for finding in batch.findings if finding.finding_id == "finding-medical"
+    )
+    assert retained.detector_sources == ("fact-diff",)
+    assert retained.model_packet_ids == ()
+
+
+def test_invalid_inner_schema_gets_one_repair_attempt() -> None:
+    old, new, alignments, candidates = comparison_fixture()
+    packets = build_packets(old, new, alignments[:1], candidates[:1])
+    packet = packets[0]
+    repaired_finding = assessed(candidates[0], packet.packet_id + ":repair")
+    runner = FakeRunner(
+        [
+            PacketResult(
+                packet_id=packet.packet_id,
+                complete=False,
+                findings=(),
+                error_code="malformed_inner_schema",
+                session_id="session-1",
+                stats={
+                    "validation_errors": ["findings.0.materiality: field required"],
+                    "raw_response": '{"packet_id":"bad","findings":[{"oops":true]}',
+                },
+            ),
+            PacketResult(
+                packet_id=packet.packet_id + ":repair",
+                complete=True,
+                findings=(repaired_finding,),
+                error_code=None,
+                session_id="session-2",
+                stats={},
+            ),
+        ]
+    )
+
+    batch = assess_packets(packets, runner)
+
+    assert len(runner.calls) == 2
+    repair_packet = runner.calls[1]
+    assert repair_packet.packet_id.endswith(":repair")
+    assert "validation errors" in repair_packet.rubric.lower()
+    assert "materiality" in repair_packet.rubric
+    assert "oops" in repair_packet.rubric
+    assert repair_packet.candidates == packet.candidates
+    assert repair_packet.evidence == packet.evidence
+    assert batch.complete is True
+    assert batch.packets[0].packet_id == packet.packet_id
+    assert batch.findings[0].model_packet_ids == (packet.packet_id + ":repair",)
+
+
+def test_repeated_invalid_schema_marks_packet_incomplete_after_one_repair() -> None:
+    old, new, alignments, candidates = comparison_fixture()
+    packets = build_packets(old, new, alignments[:1], candidates[:1])
+    packet = packets[0]
+    invalid = PacketResult(
+        packet_id=packet.packet_id,
+        complete=False,
+        findings=(),
+        error_code="malformed_inner_schema",
+        session_id="session-1",
+        stats={},
+    )
+    runner = FakeRunner(
+        [
+            invalid,
+            invalid.model_copy(
+                update={"packet_id": packet.packet_id + ":repair", "session_id": "session-2"}
+            ),
+        ]
+    )
+
+    batch = assess_packets(packets, runner)
+
+    assert len(runner.calls) == 2
+    assert batch.complete is False
+    assert batch.packets[0].complete is False
+    assert batch.packets[0].error_code == "malformed_inner_schema"
+    assert {finding.finding_id for finding in batch.findings} == {candidates[0].finding_id}
+
+
+def comparison_fixture() -> tuple[
+    DocumentInventory,
+    DocumentInventory,
+    tuple[SectionAlignment, ...],
+    tuple[CandidateFinding, ...],
+]:
+    old_sections = (
+        section("old-medical", "Medical Benefits", "coverage", 2, ("old-medical-value",)),
+        section("old-fsa", "Healthcare FSA", "funding", 4, ("old-fsa-value",)),
+    )
+    new_sections = (
+        section("new-medical", "Medical Benefits", "coverage", 3, ("new-medical-value",)),
+        section("new-fsa", "Healthcare FSA", "funding", 5, ("new-fsa-value",)),
+    )
+    old = inventory("old.pdf", SOURCE_OLD, old_sections, ("old-medical-value", "old-fsa-value"))
+    new = inventory("new.pdf", SOURCE_NEW, new_sections, ("new-medical-value", "new-fsa-value"))
+    alignments = (
+        alignment("a-medical", "old-medical", "new-medical", ("medical",)),
+        alignment("a-fsa", "old-fsa", "new-fsa", ("fsa",)),
+    )
+    candidates = (
+        candidate(
+            "finding-medical",
+            "coverage",
+            "old-medical-value",
+            "new-medical-value",
+            ("old-medical-value",),
+            ("new-medical-value",),
+        ),
+        candidate(
+            "finding-fsa",
+            "funding",
+            "old-fsa-value",
+            "new-fsa-value",
+            ("old-fsa-value",),
+            ("new-fsa-value",),
+        ),
+    )
+    return old, new, alignments, candidates
+
+
+def oversized_medical_fixture() -> tuple[
+    DocumentInventory,
+    DocumentInventory,
+    tuple[SectionAlignment, ...],
+    tuple[CandidateFinding, ...],
+]:
+    old_evidence = tuple(
+        evidence(
+            f"old-{index}",
+            SOURCE_OLD,
+            f"Old evidence {index} " + "x" * 1_000,
+            1,
+            table_id="medical",
+            row_index=index + 1,
+        )
+        for index in range(35)
+    )
+    new_evidence = tuple(
+        evidence(
+            f"new-{index}",
+            SOURCE_NEW,
+            f"New evidence {index} " + "y" * 1_000,
+            1,
+            table_id="medical",
+            row_index=index + 1,
+        )
+        for index in range(35)
+    )
+    old_section = section(
+        "old-medical",
+        "Medical Benefits",
+        "coverage",
+        1,
+        tuple(item.evidence_id for item in old_evidence),
+    )
+    new_section = section(
+        "new-medical",
+        "Medical Benefits",
+        "coverage",
+        1,
+        tuple(item.evidence_id for item in new_evidence),
+    )
+    old = inventory("old.pdf", SOURCE_OLD, (old_section,), (), old_evidence)
+    new = inventory("new.pdf", SOURCE_NEW, (new_section,), (), new_evidence)
+    return old, new, (alignment("a-medical", "old-medical", "new-medical", ("medical",)),), ()
+
+
+def table_fixture() -> tuple[
+    DocumentInventory,
+    DocumentInventory,
+    tuple[SectionAlignment, ...],
+    tuple[CandidateFinding, ...],
+]:
+    old_evidence = (
+        evidence("old-row", SOURCE_OLD, "$500", 1, table_id="medical", row_index=1),
+        evidence("old-footnote", SOURCE_OLD, "1 Prior authorization required", 1),
+        evidence("old-other", SOURCE_OLD, "$1,000", 1, table_id="medical", row_index=2),
+    )
+    new_evidence = (
+        evidence("new-row", SOURCE_NEW, "$600", 1, table_id="medical", row_index=1),
+        evidence("new-footnote", SOURCE_NEW, "1 Prior authorization required", 1),
+        evidence("new-other", SOURCE_NEW, "$1,200", 1, table_id="medical", row_index=2),
+    )
+    old_section = section(
+        "old-medical",
+        "Medical Benefits",
+        "coverage",
+        1,
+        tuple(item.evidence_id for item in old_evidence),
+    )
+    new_section = section(
+        "new-medical",
+        "Medical Benefits",
+        "coverage",
+        1,
+        tuple(item.evidence_id for item in new_evidence),
+    )
+    old = inventory("old.pdf", SOURCE_OLD, (old_section,), (), old_evidence)
+    new = inventory("new.pdf", SOURCE_NEW, (new_section,), (), new_evidence)
+    row_candidate = candidate("finding-row", "coverage", "$500", "$600", ("old-row",), ("new-row",))
+    return (
+        old,
+        new,
+        (alignment("a-medical", "old-medical", "new-medical", ("medical",)),),
+        (row_candidate,),
+    )
+
+
+def section(
+    section_id: str,
+    heading: str,
+    category: str,
+    page: int,
+    evidence_ids: tuple[str, ...],
+) -> BenefitSection:
+    return BenefitSection(
+        section_id=section_id,
+        heading=heading,
+        category=category,
+        parent_heading=None,
+        page_start=page,
+        page_end=page,
+        fact_ids=(),
+        evidence_ids=evidence_ids,
+    )
+
+
+def inventory(
+    filename: str,
+    source_sha: str,
+    sections: tuple[BenefitSection, ...],
+    fact_labels: tuple[str, ...],
+    extra_evidence: tuple[EvidenceRef, ...] = (),
+) -> DocumentInventory:
+    facts = tuple(
+        BenefitFact(
+            fact_id=f"{filename}:{index}",
+            section_id=sections[0].section_id,
+            label=label,
+            raw_value=label,
+            normalized_value=label.lower(),
+            value_type="text",
+            context=f"section={sections[0].section_id}",
+            evidence_ids=(),
+        )
+        for index, label in enumerate(fact_labels)
+    )
+    max_page = max(section.page_end for section in sections)
+    pages = tuple(
+        PageArtifact(
+            pdf_page=page,
+            printed_page=None,
+            blocks=(),
+            tables=(),
+            extraction_status=ExtractionStatus.TEXT,
+        )
+        for page in range(1, max_page + 1)
+    )
+    document = DocumentArtifact(
+        source_path=f"/tmp/{filename}",
+        source_filename=filename,
+        source_sha256=source_sha,
+        page_count=max_page,
+        pages=pages,
+        complete=True,
+    )
+    section_fact_ids = tuple(
+        section.model_copy(
+            update={
+                "fact_ids": tuple(
+                    fact.fact_id for fact in facts if fact.section_id == section.section_id
+                )
+            }
+        )
+        for section in sections
+    )
+    section_evidence = tuple(
+        evidence(item, source_sha, item, section.page_start)
+        for section in section_fact_ids
+        for item in section.evidence_ids
+        if not any(existing.evidence_id == item for existing in extra_evidence)
+    )
+    merged_evidence = tuple(
+        {item.evidence_id: item for item in (*section_evidence, *extra_evidence)}.values()
+    )
+    return DocumentInventory(
+        document=document,
+        sections=section_fact_ids,
+        facts=facts,
+        evidence=merged_evidence,
+    )
+
+
+def evidence(
+    evidence_id: str,
+    source_sha: str,
+    excerpt: str,
+    page: int,
+    *,
+    table_id: str | None = None,
+    row_index: int = 0,
+) -> EvidenceRef:
+    context = (
+        TableContext(
+            table_id=table_id,
+            row_index=row_index,
+            column_index=1,
+            row_labels=("Employee Only",),
+            column_labels=("In-Network",),
+        )
+        if table_id is not None
+        else None
+    )
+    return EvidenceRef(
+        evidence_id=evidence_id,
+        source_filename="old.pdf" if source_sha == SOURCE_OLD else "new.pdf",
+        source_sha256=source_sha,
+        pdf_page=page,
+        printed_page=None,
+        section_path=("Medical Benefits",),
+        excerpt=excerpt,
+        extraction_method="test",
+        table_context=context,
+    )
+
+
+def alignment(
+    alignment_id: str,
+    old_section_id: str,
+    new_section_id: str,
+    terms: tuple[str, ...],
+) -> SectionAlignment:
+    return SectionAlignment(
+        alignment_id=alignment_id,
+        old_section_id=old_section_id,
+        new_section_id=new_section_id,
+        score=1.0,
+        status=AlignmentStatus.MATCHED,
+        signals=("heading",),
+        absence_search_terms=terms,
+    )
+
+
+def candidate(
+    finding_id: str,
+    category: str,
+    old_value: str | None,
+    new_value: str | None,
+    old_evidence_ids: tuple[str, ...],
+    new_evidence_ids: tuple[str, ...],
+) -> CandidateFinding:
+    return CandidateFinding(
+        finding_id=finding_id,
+        benefit_category=category,
+        change_type=ChangeType.NUMERIC_CHANGED,
+        old_value=old_value,
+        new_value=new_value,
+        old_evidence_ids=old_evidence_ids,
+        new_evidence_ids=new_evidence_ids,
+        affected_population="employee only",
+        detector_sources=("fact-diff",),
+    )
+
+
+def assessed(candidate: CandidateFinding, packet_id: str) -> AssessedFinding:
+    return AssessedFinding(
+        **candidate.model_dump(),
+        materiality=Materiality.HIGH,
+        broker_impact="Review changed benefit amount.",
+        confidence=0.8,
+        evidence_status=EvidenceStatus.COMPLETE,
+        review_status=ReviewStatus.PROVISIONAL_MACHINE_ASSISTED,
+        model_packet_ids=(packet_id,),
+    )
+
+
+def complete_result(
+    packet: AssessmentPacket, findings: tuple[AssessedFinding, ...]
+) -> PacketResult:
+    return PacketResult(
+        packet_id=packet.packet_id,
+        complete=True,
+        findings=findings,
+        error_code=None,
+        session_id=f"session-{packet.packet_id}",
+        stats={},
+    )
+
+
+@dataclass
+class FakeRunner:
+    results: list[PacketResult]
+
+    def __post_init__(self) -> None:
+        self.calls: list[AssessmentPacket] = []
+
+    def run(self, packet: AssessmentPacket) -> PacketResult:
+        self.calls.append(packet)
+        return self.results.pop(0)

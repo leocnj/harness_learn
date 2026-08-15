@@ -1,0 +1,855 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from itertools import pairwise
+from pathlib import Path
+from typing import Any, Protocol
+
+from benefits_compare.contracts import (
+    AssessedFinding,
+    AssessmentBatch,
+    AssessmentPacket,
+    BenefitFact,
+    BenefitSection,
+    CandidateFinding,
+    DocumentInventory,
+    EvidenceRef,
+    EvidenceStatus,
+    PacketResult,
+    ReviewStatus,
+    SectionAlignment,
+)
+from benefits_compare.rubric import baseline_materiality
+
+DEFAULT_MAX_SERIALIZED_CHARS = 40_000
+RESOURCE_DIR = Path(__file__).with_name("resources")
+ASSESS_PROMPT = (RESOURCE_DIR / "assess.md").read_text(encoding="utf-8")
+REPAIR_PROMPT = (RESOURCE_DIR / "repair.md").read_text(encoding="utf-8")
+_FOOTNOTE_PATTERN = re.compile(r"^\s*\d+[.)]?\s+")
+
+
+class AssessmentRunner(Protocol):
+    def run(self, packet: AssessmentPacket) -> PacketResult:
+        """Run one packet through the already-preflighted Gemini runner."""
+
+
+@dataclass(frozen=True)
+class _PacketUnit:
+    top_level_section: str
+    alignment_ids: tuple[str, ...]
+    candidates: tuple[CandidateFinding, ...]
+    evidence: tuple[EvidenceRef, ...]
+    facts: tuple[tuple[str, BenefitFact], ...]
+    sections: tuple[tuple[str, BenefitSection], ...]
+    alignments: tuple[SectionAlignment, ...]
+    unit_key: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _AlignmentData:
+    alignment: SectionAlignment
+    top_level_section: str
+    old_sections: tuple[BenefitSection, ...]
+    new_sections: tuple[BenefitSection, ...]
+    old_facts: tuple[BenefitFact, ...]
+    new_facts: tuple[BenefitFact, ...]
+    evidence: tuple[EvidenceRef, ...]
+    candidates: tuple[CandidateFinding, ...]
+
+
+def build_packets(
+    old: DocumentInventory,
+    new: DocumentInventory,
+    alignments: Sequence[SectionAlignment],
+    candidates: Sequence[CandidateFinding],
+    *,
+    max_serialized_chars: int = DEFAULT_MAX_SERIALIZED_CHARS,
+) -> list[AssessmentPacket]:
+    """Build deterministic, top-level-bounded assessment packets.
+
+    ``BenefitSection.category`` is the inventory's stable top-level benefit
+    boundary. An alignment is kept atomic where possible; an oversized
+    alignment is split only at table-row or evidence-group boundaries.
+    """
+
+    if max_serialized_chars <= 0:
+        raise ValueError("max_serialized_chars must be positive")
+
+    old_sections = {section.section_id: section for section in old.sections}
+    new_sections = {section.section_id: section for section in new.sections}
+    old_evidence = _evidence_by_id(old.evidence)
+    new_evidence = _evidence_by_id(new.evidence)
+    old_facts = _facts_by_section(old)
+    new_facts = _facts_by_section(new)
+    ordered_alignments = sorted(
+        alignments,
+        key=lambda alignment: _alignment_sort_key(
+            alignment,
+            old_sections.get(alignment.old_section_id or ""),
+            new_sections.get(alignment.new_section_id or ""),
+        ),
+    )
+
+    assignments = _assign_candidates(
+        candidates,
+        ordered_alignments,
+        old_sections,
+        new_sections,
+        old_facts,
+        new_facts,
+        old_evidence,
+        new_evidence,
+    )
+    data_by_alignment: list[_AlignmentData] = []
+    for alignment in ordered_alignments:
+        old_section = old_sections.get(alignment.old_section_id or "")
+        new_section = new_sections.get(alignment.new_section_id or "")
+        sections = tuple(section for section in (old_section, new_section) if section is not None)
+        if not sections:
+            continue
+        top_level = _top_level_section(sections[0])
+        data_by_alignment.append(
+            _AlignmentData(
+                alignment=alignment,
+                top_level_section=top_level,
+                old_sections=(old_section,) if old_section is not None else (),
+                new_sections=(new_section,) if new_section is not None else (),
+                old_facts=tuple(
+                    fact
+                    for section in (old_section,)
+                    if section is not None
+                    for fact in old_facts.get(section.section_id, ())
+                ),
+                new_facts=tuple(
+                    fact
+                    for section in (new_section,)
+                    if section is not None
+                    for fact in new_facts.get(section.section_id, ())
+                ),
+                evidence=_alignment_evidence(
+                    old_section,
+                    new_section,
+                    old_facts,
+                    new_facts,
+                    old_evidence,
+                    new_evidence,
+                    assignments.get(alignment.alignment_id, ()),
+                ),
+                candidates=tuple(assignments.get(alignment.alignment_id, ())),
+            )
+        )
+
+    built_alignment_ids = {data.alignment.alignment_id for data in data_by_alignment}
+    unassigned = tuple(
+        [*assignments.get(None, ())]
+        + [
+            candidate
+            for alignment_id, group in assignments.items()
+            if alignment_id is not None and alignment_id not in built_alignment_ids
+            for candidate in group
+        ]
+    )
+    units: list[_PacketUnit] = []
+    for data in data_by_alignment:
+        units.extend(_split_alignment(data))
+    if unassigned:
+        grouped_unassigned: dict[str, list[CandidateFinding]] = {}
+        for candidate in unassigned:
+            grouped_unassigned.setdefault(candidate.benefit_category, []).append(candidate)
+        for top_level, group in sorted(grouped_unassigned.items()):
+            units.append(
+                _PacketUnit(
+                    top_level_section=top_level,
+                    alignment_ids=(),
+                    candidates=tuple(sorted(group, key=lambda item: item.finding_id)),
+                    evidence=(),
+                    facts=(),
+                    sections=(),
+                    alignments=(),
+                    unit_key=(top_level, "unassigned"),
+                )
+            )
+
+    packets: list[AssessmentPacket] = []
+    for top_level in sorted({unit.top_level_section for unit in units}):
+        top_level_units = sorted(
+            (unit for unit in units if unit.top_level_section == top_level),
+            key=_unit_sort_key,
+        )
+        current: list[_PacketUnit] = []
+        for unit in top_level_units:
+            trial = [*current, unit]
+            packet = _packet_from_units(top_level, trial)
+            if len(packet.model_dump_json()) <= max_serialized_chars:
+                current = trial
+                continue
+            if current:
+                packets.append(_packet_from_units(top_level, current))
+                current = []
+            single = _packet_from_units(top_level, [unit])
+            if len(single.model_dump_json()) > max_serialized_chars:
+                raise ValueError(
+                    f"indivisible assessment unit exceeds {max_serialized_chars} serialized characters"
+                )
+            current = [unit]
+        if current:
+            packets.append(_packet_from_units(top_level, current))
+
+    return packets
+
+
+def assess_packets(
+    packets: Sequence[AssessmentPacket],
+    runner: AssessmentRunner,
+) -> AssessmentBatch:
+    """Assess packets, repairing one malformed inner schema at most once."""
+
+    packet_results: list[PacketResult] = []
+    deterministic_by_id = {
+        candidate.finding_id: candidate for packet in packets for candidate in packet.candidates
+    }
+    merged: dict[str, AssessedFinding] = {}
+
+    for packet in packets:
+        initial = runner.run(packet)
+        result = initial
+        model_packet_id = packet.packet_id
+        if _needs_schema_repair(initial):
+            repair_packet = _repair_packet(packet, initial)
+            repaired = runner.run(repair_packet)
+            model_packet_id = repair_packet.packet_id
+            result = _normalize_packet_result(
+                repaired,
+                packet.packet_id,
+                warnings=(*initial.warnings, "schema_repair_attempted"),
+            )
+        else:
+            result = _normalize_packet_result(initial, packet.packet_id)
+
+        packet_results.append(result)
+        if result.complete:
+            packet_candidates = tuple(packet.candidates)
+            for finding in result.findings:
+                merged_finding = _merge_model_finding(
+                    finding,
+                    packet_candidates,
+                    model_packet_id,
+                )
+                merged[merged_finding.finding_id] = _prefer_finding(
+                    merged.get(merged_finding.finding_id), merged_finding
+                )
+
+    for candidate in sorted(deterministic_by_id.values(), key=lambda item: item.finding_id):
+        if candidate.finding_id not in merged:
+            merged[candidate.finding_id] = _retained_candidate(candidate)
+
+    findings = tuple(sorted(merged.values(), key=lambda finding: finding.finding_id))
+    return AssessmentBatch(
+        packets=tuple(packet_results),
+        findings=findings,
+        complete=all(result.complete for result in packet_results),
+    )
+
+
+def _top_level_section(section: BenefitSection) -> str:
+    return section.category
+
+
+def _alignment_sort_key(
+    alignment: SectionAlignment,
+    old_section: BenefitSection | None,
+    new_section: BenefitSection | None,
+) -> tuple[Any, ...]:
+    sections = tuple(section for section in (old_section, new_section) if section is not None)
+    top_level = _top_level_section(sections[0]) if sections else ""
+    old_page = old_section.page_start if old_section is not None else 10**9
+    new_page = new_section.page_start if new_section is not None else 10**9
+    return top_level, old_page, new_page, alignment.alignment_id
+
+
+def _unit_sort_key(unit: _PacketUnit) -> tuple[Any, ...]:
+    old_page = min(
+        (section.page_start for side, section in unit.sections if side == "old"),
+        default=10**9,
+    )
+    new_page = min(
+        (section.page_start for side, section in unit.sections if side == "new"),
+        default=10**9,
+    )
+    return (
+        unit.top_level_section,
+        old_page,
+        new_page,
+        unit.alignment_ids,
+        tuple(candidate.finding_id for candidate in unit.candidates),
+        unit.unit_key,
+    )
+
+
+def _assign_candidates(
+    candidates: Sequence[CandidateFinding],
+    alignments: Sequence[SectionAlignment],
+    old_sections: dict[str, BenefitSection],
+    new_sections: dict[str, BenefitSection],
+    old_facts: dict[str, tuple[BenefitFact, ...]],
+    new_facts: dict[str, tuple[BenefitFact, ...]],
+    old_evidence: dict[str, tuple[EvidenceRef, ...]],
+    new_evidence: dict[str, tuple[EvidenceRef, ...]],
+) -> dict[str | None, list[CandidateFinding]]:
+    alignment_evidence: dict[str, tuple[set[str], set[str]]] = {}
+    alignment_categories: dict[str, str] = {}
+    for alignment in alignments:
+        old_section = old_sections.get(alignment.old_section_id or "")
+        new_section = new_sections.get(alignment.new_section_id or "")
+        alignment_evidence[alignment.alignment_id] = (
+            _section_evidence_ids(old_section, old_facts),
+            _section_evidence_ids(new_section, new_facts),
+        )
+        section = new_section or old_section
+        if section is not None:
+            alignment_categories[alignment.alignment_id] = _top_level_section(section)
+
+    result: dict[str | None, list[CandidateFinding]] = {}
+    for candidate in candidates:
+        matches: list[tuple[int, str]] = []
+        for alignment_id, (old_ids, new_ids) in alignment_evidence.items():
+            overlap = len(old_ids.intersection(candidate.old_evidence_ids)) + len(
+                new_ids.intersection(candidate.new_evidence_ids)
+            )
+            if overlap:
+                matches.append((overlap, alignment_id))
+        if matches:
+            target = max(matches, key=lambda item: (item[0], item[1]))[1]
+        else:
+            category_matches = [
+                alignment_id
+                for alignment_id, category in alignment_categories.items()
+                if category == candidate.benefit_category
+            ]
+            target = min(category_matches) if category_matches else None
+        result.setdefault(target, []).append(candidate)
+    for group in result.values():
+        group.sort(key=lambda item: item.finding_id)
+    return result
+
+
+def _alignment_evidence(
+    old_section: BenefitSection | None,
+    new_section: BenefitSection | None,
+    old_facts: dict[str, tuple[BenefitFact, ...]],
+    new_facts: dict[str, tuple[BenefitFact, ...]],
+    old_evidence: dict[str, tuple[EvidenceRef, ...]],
+    new_evidence: dict[str, tuple[EvidenceRef, ...]],
+    candidates: Sequence[CandidateFinding],
+) -> tuple[EvidenceRef, ...]:
+    refs: list[EvidenceRef] = []
+    for section, facts, evidence in (
+        (old_section, old_facts, old_evidence),
+        (new_section, new_facts, new_evidence),
+    ):
+        if section is None:
+            continue
+        ids = list(section.evidence_ids)
+        for fact in facts.get(section.section_id, ()):
+            ids.extend(fact.evidence_ids)
+        for candidate in candidates:
+            ids.extend(
+                candidate.old_evidence_ids
+                if evidence is old_evidence
+                else candidate.new_evidence_ids
+            )
+        for evidence_id in dict.fromkeys(ids):
+            refs.extend(evidence.get(evidence_id, ()))
+    return _unique_evidence(refs)
+
+
+def _split_alignment(data: _AlignmentData) -> list[_PacketUnit]:
+    evidence = tuple(sorted(data.evidence, key=_evidence_sort_key))
+    if not evidence:
+        return [_unit(data, (), data.candidates, (), data.old_facts, data.new_facts)]
+
+    groups: dict[tuple[str, ...], list[EvidenceRef]] = {}
+    evidence_group: dict[tuple[str, str], tuple[str, ...]] = {}
+    for item in evidence:
+        context = item.table_context
+        if context is None:
+            group_key = ("text", item.source_sha256, "/".join(item.section_path))
+        else:
+            group_key = (
+                "table-row",
+                item.source_sha256,
+                context.table_id,
+                str(context.row_index),
+            )
+        groups.setdefault(group_key, []).append(item)
+        evidence_group[(item.source_sha256, item.evidence_id)] = group_key
+
+    # Footnotes and qualifier evidence are part of the same source-side row unit.
+    table_groups = [key for key in groups if key[0] == "table-row"]
+    evidence_by_key = {(item.source_sha256, item.evidence_id): item for item in evidence}
+
+    def move_to_group(item: EvidenceRef, target: tuple[str, ...]) -> None:
+        source_key = evidence_group[(item.source_sha256, item.evidence_id)]
+        if item not in groups[target]:
+            groups[target].append(item)
+        evidence_group[(item.source_sha256, item.evidence_id)] = target
+        if source_key != target and item in groups.get(source_key, ()):
+            groups[source_key].remove(item)
+            if not groups[source_key]:
+                groups.pop(source_key)
+
+    for fact in (*data.old_facts, *data.new_facts):
+        fact_table_groups = sorted(
+            {
+                evidence_group[(item.source_sha256, item.evidence_id)]
+                for item in evidence
+                if item.evidence_id in fact.evidence_ids
+                and item.table_context is not None
+                and (item.source_sha256, item.evidence_id) in evidence_group
+            }
+        )
+        if not fact_table_groups:
+            continue
+        for evidence_id in fact.evidence_ids:
+            item = next(
+                (candidate for key, candidate in evidence_by_key.items() if key[1] == evidence_id),
+                None,
+            )
+            if item is not None and item.table_context is None:
+                move_to_group(item, fact_table_groups[0])
+
+    for item in evidence:
+        if (
+            item.table_context is None
+            and _FOOTNOTE_PATTERN.match(item.excerpt)
+            and evidence_group[(item.source_sha256, item.evidence_id)][0] == "text"
+        ):
+            for group_key in table_groups:
+                if group_key[1] == item.source_sha256:
+                    move_to_group(item, group_key)
+                    break
+
+    group_keys = sorted(groups)
+    parent = {key: key for key in group_keys}
+
+    def find(key: tuple[str, ...]) -> tuple[str, ...]:
+        while parent[key] != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    def union(left: tuple[str, ...], right: tuple[str, ...]) -> None:
+        left_root = find(left)
+        right_root = find(right)
+        if left_root != right_root:
+            parent[right_root] = left_root
+
+    candidate_groups: dict[str, set[tuple[str, ...]]] = {}
+    for candidate in data.candidates:
+        matched: set[tuple[str, ...]] = set()
+        for item in evidence:
+            if item.evidence_id in candidate.old_evidence_ids + candidate.new_evidence_ids:
+                matched.add(evidence_group[(item.source_sha256, item.evidence_id)])
+        candidate_groups[candidate.finding_id] = matched
+        matched_list = sorted(matched)
+        for left, right in pairwise(matched_list):
+            union(left, right)
+
+    component_evidence: dict[tuple[str, ...], list[EvidenceRef]] = {}
+    for group_key in group_keys:
+        component_evidence.setdefault(find(group_key), []).extend(groups[group_key])
+    component_candidates: dict[tuple[str, ...], list[CandidateFinding]] = {}
+    first_component = min(component_evidence)
+    for candidate in data.candidates:
+        roots = sorted({find(group) for group in candidate_groups[candidate.finding_id]})
+        target = roots[0] if roots else first_component
+        component_candidates.setdefault(target, []).append(candidate)
+
+    units: list[_PacketUnit] = []
+    for root in sorted(component_evidence):
+        unit_evidence = tuple(_unique_evidence(component_evidence[root]))
+        unit_candidates = tuple(
+            sorted(component_candidates.get(root, ()), key=lambda item: item.finding_id)
+        )
+        unit_facts = _facts_for_evidence(data, unit_evidence)
+        units.append(
+            _unit(
+                data,
+                data.alignment.alignment_id,
+                unit_candidates,
+                unit_evidence,
+                unit_facts[0],
+                unit_facts[1],
+                unit_key=root,
+            )
+        )
+    return units
+
+
+def _unit(
+    data: _AlignmentData,
+    alignment_id: str | tuple[str, ...],
+    candidates: Sequence[CandidateFinding],
+    evidence: Sequence[EvidenceRef],
+    old_facts: Sequence[BenefitFact],
+    new_facts: Sequence[BenefitFact],
+    *,
+    unit_key: tuple[str, ...] = (),
+) -> _PacketUnit:
+    return _PacketUnit(
+        top_level_section=data.top_level_section,
+        alignment_ids=(alignment_id,) if isinstance(alignment_id, str) else alignment_id,
+        candidates=tuple(sorted(candidates, key=lambda item: item.finding_id)),
+        evidence=_unique_evidence(evidence),
+        facts=tuple([("old", fact) for fact in old_facts] + [("new", fact) for fact in new_facts]),
+        sections=tuple(
+            [("old", section) for section in data.old_sections]
+            + [("new", section) for section in data.new_sections]
+        ),
+        alignments=(data.alignment,),
+        unit_key=unit_key or (data.alignment.alignment_id,),
+    )
+
+
+def _facts_for_evidence(
+    data: _AlignmentData,
+    evidence: Sequence[EvidenceRef],
+) -> tuple[tuple[BenefitFact, ...], tuple[BenefitFact, ...]]:
+    evidence_ids = {item.evidence_id for item in evidence}
+    old = tuple(fact for fact in data.old_facts if evidence_ids.intersection(fact.evidence_ids))
+    new = tuple(fact for fact in data.new_facts if evidence_ids.intersection(fact.evidence_ids))
+    if not old and not new and not evidence_ids:
+        return data.old_facts, data.new_facts
+    return old, new
+
+
+def _packet_from_units(top_level: str, units: Sequence[_PacketUnit]) -> AssessmentPacket:
+    alignment_ids = tuple(sorted({item for unit in units for item in unit.alignment_ids}))
+    candidates = tuple(
+        sorted(
+            {
+                candidate.finding_id: candidate for unit in units for candidate in unit.candidates
+            }.values(),
+            key=lambda item: item.finding_id,
+        )
+    )
+    evidence = tuple(
+        sorted(
+            _unique_evidence(item for unit in units for item in unit.evidence),
+            key=_evidence_sort_key,
+        )
+    )
+    facts = tuple(
+        sorted(
+            {
+                (side, fact.fact_id): (side, fact) for unit in units for side, fact in unit.facts
+            }.values(),
+            key=lambda item: (item[0], item[1].fact_id),
+        )
+    )
+    sections = tuple(
+        sorted(
+            {
+                (side, section.section_id): (side, section)
+                for unit in units
+                for side, section in unit.sections
+            }.values(),
+            key=lambda item: (item[0], item[1].page_start, item[1].section_id),
+        )
+    )
+    alignments = tuple(
+        sorted(
+            {
+                alignment.alignment_id: alignment for unit in units for alignment in unit.alignments
+            }.values(),
+            key=lambda item: item.alignment_id,
+        )
+    )
+    unit_keys = tuple(sorted(key for unit in units for key in unit.unit_key))
+    packet_id = _packet_id(top_level, alignment_ids, candidates, evidence, unit_keys)
+    return AssessmentPacket(
+        packet_id=packet_id,
+        top_level_section=top_level,
+        alignment_ids=alignment_ids,
+        candidates=candidates,
+        evidence=evidence,
+        rubric=_rubric(top_level, candidates, evidence, facts, sections, alignments),
+        response_schema=_response_schema(),
+    )
+
+
+def _rubric(
+    top_level: str,
+    candidates: Sequence[CandidateFinding],
+    evidence: Sequence[EvidenceRef],
+    facts: Sequence[tuple[str, BenefitFact]],
+    sections: Sequence[tuple[str, BenefitSection]],
+    alignments: Sequence[SectionAlignment],
+) -> str:
+    context = {
+        "top_level_section": top_level,
+        "packet_coverage_counters": {
+            "alignment_count": len(alignments),
+            "candidate_count": len(candidates),
+            "evidence_count": len(evidence),
+            "old_page_count": _page_count(sections, "old"),
+            "new_page_count": _page_count(sections, "new"),
+        },
+        "candidate_checklist": [candidate.model_dump(mode="json") for candidate in candidates],
+        "absence_search_records": [
+            {
+                "alignment_id": alignment.alignment_id,
+                "old_section_id": alignment.old_section_id,
+                "new_section_id": alignment.new_section_id,
+                "search_terms": list(alignment.absence_search_terms),
+            }
+            for alignment in alignments
+        ],
+        "structured_sections": [
+            {"side": side, **section.model_dump(mode="json")} for side, section in sections
+        ],
+        "structured_facts": [
+            {"side": side, **fact.model_dump(mode="json")} for side, fact in facts
+        ],
+        "evidence_dictionary": [item.evidence_id for item in evidence],
+    }
+    return (
+        f"{ASSESS_PROMPT.strip()}\n\n"
+        "The packet includes a candidate checklist, an evidence dictionary, an absence-search record, "
+        "and packet coverage counters.\n\n"
+        f"PACKET CONTEXT (JSON):\n{_json(context)}"
+    )
+
+
+def _page_count(sections: Sequence[tuple[str, BenefitSection]], side: str) -> int:
+    return len(
+        {
+            page
+            for section_side, section in sections
+            if section_side == side
+            for page in range(section.page_start, section.page_end + 1)
+        }
+    )
+
+
+def _response_schema() -> dict[str, Any]:
+    finding_schema = AssessedFinding.model_json_schema()
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["packet_id", "findings"],
+        "properties": {
+            "packet_id": {"type": "string"},
+            "findings": {"type": "array", "items": finding_schema},
+        },
+    }
+
+
+def _packet_id(
+    top_level: str,
+    alignment_ids: Sequence[str],
+    candidates: Sequence[CandidateFinding],
+    evidence: Sequence[EvidenceRef],
+    unit_keys: Sequence[str],
+) -> str:
+    payload = {
+        "top_level": top_level,
+        "alignment_ids": list(alignment_ids),
+        "candidate_ids": [candidate.finding_id for candidate in candidates],
+        "evidence_ids": [item.evidence_id for item in evidence],
+        "unit_keys": list(unit_keys),
+    }
+    digest = hashlib.sha256(_json(payload).encode("utf-8")).hexdigest()[:16]
+    return f"packet:{top_level}:{digest}"
+
+
+def _needs_schema_repair(result: PacketResult) -> bool:
+    return not result.complete and result.error_code == "malformed_inner_schema"
+
+
+def _repair_packet(packet: AssessmentPacket, result: PacketResult) -> AssessmentPacket:
+    repair_id = f"{packet.packet_id}:repair"
+    validation_errors = result.stats.get(
+        "validation_errors", result.error_code or "unknown schema error"
+    )
+    original_response = result.stats.get(
+        "raw_response", result.stats.get("response", "unavailable")
+    )
+    if not isinstance(validation_errors, str):
+        validation_errors = _json(validation_errors)
+    if not isinstance(original_response, str):
+        original_response = _json(original_response)
+    repair_rubric = (
+        f"{REPAIR_PROMPT.strip()}\n\n"
+        f"Validation errors:\n{validation_errors}\n\n"
+        f"Original response:\n{original_response}"
+    )
+    return packet.model_copy(update={"packet_id": repair_id, "rubric": repair_rubric})
+
+
+def _normalize_packet_result(
+    result: PacketResult,
+    packet_id: str,
+    *,
+    warnings: Sequence[str] = (),
+) -> PacketResult:
+    merged_warnings = tuple(dict.fromkeys((*result.warnings, *warnings)))
+    return result.model_copy(update={"packet_id": packet_id, "warnings": merged_warnings})
+
+
+def _merge_model_finding(
+    finding: AssessedFinding,
+    candidates: Sequence[CandidateFinding],
+    model_packet_id: str,
+) -> AssessedFinding:
+    candidate = _matching_candidate(finding, candidates)
+    model_packet_ids = tuple(dict.fromkeys((*finding.model_packet_ids, model_packet_id)))
+    if candidate is None:
+        if any(item.finding_id == finding.finding_id for item in candidates):
+            return finding.model_copy(
+                update={
+                    "finding_id": f"model:{model_packet_id}:{finding.finding_id}",
+                    "model_packet_ids": model_packet_ids,
+                }
+            )
+        return finding.model_copy(update={"model_packet_ids": model_packet_ids})
+    detector_sources = tuple(
+        dict.fromkeys((*candidate.detector_sources, *finding.detector_sources))
+    )
+    return finding.model_copy(
+        update={
+            "finding_id": candidate.finding_id,
+            "detector_sources": detector_sources,
+            "model_packet_ids": model_packet_ids,
+        }
+    )
+
+
+def _matching_candidate(
+    finding: AssessedFinding,
+    candidates: Sequence[CandidateFinding],
+) -> CandidateFinding | None:
+    for candidate in candidates:
+        if _same_signature(finding, candidate):
+            return candidate
+    for candidate in candidates:
+        if (
+            finding.change_type == candidate.change_type
+            and _normalized_value(finding.old_value) == _normalized_value(candidate.old_value)
+            and _normalized_value(finding.new_value) == _normalized_value(candidate.new_value)
+            and _overlap(finding.old_evidence_ids, candidate.old_evidence_ids)
+            and _overlap(finding.new_evidence_ids, candidate.new_evidence_ids)
+        ):
+            return candidate
+    return None
+
+
+def _same_signature(left: CandidateFinding, right: CandidateFinding) -> bool:
+    return (
+        left.change_type == right.change_type
+        and _normalized_value(left.old_value) == _normalized_value(right.old_value)
+        and _normalized_value(left.new_value) == _normalized_value(right.new_value)
+        and tuple(sorted(left.old_evidence_ids)) == tuple(sorted(right.old_evidence_ids))
+        and tuple(sorted(left.new_evidence_ids)) == tuple(sorted(right.new_evidence_ids))
+    )
+
+
+def _normalized_value(value: str | None) -> str | None:
+    return " ".join((value or "").lower().split()) or None
+
+
+def _overlap(left: Iterable[str], right: Iterable[str]) -> bool:
+    return bool(set(left).intersection(right))
+
+
+def _retained_candidate(candidate: CandidateFinding) -> AssessedFinding:
+    return AssessedFinding(
+        **candidate.model_dump(),
+        materiality=baseline_materiality(candidate),
+        broker_impact="Deterministic candidate retained for investigation; model assessment was unavailable or omitted it.",
+        confidence=0.0,
+        evidence_status=EvidenceStatus.PARTIAL,
+        review_status=ReviewStatus.PROVISIONAL_MACHINE_ASSISTED,
+        model_packet_ids=(),
+        verification_notes=("Retained from deterministic detector output.",),
+    )
+
+
+def _prefer_finding(
+    existing: AssessedFinding | None,
+    incoming: AssessedFinding,
+) -> AssessedFinding:
+    if existing is None:
+        return incoming
+    model_packet_ids = tuple(
+        dict.fromkeys((*existing.model_packet_ids, *incoming.model_packet_ids))
+    )
+    detector_sources = tuple(
+        dict.fromkeys((*existing.detector_sources, *incoming.detector_sources))
+    )
+    return existing.model_copy(
+        update={"model_packet_ids": model_packet_ids, "detector_sources": detector_sources}
+    )
+
+
+def _facts_by_section(inventory: DocumentInventory) -> dict[str, tuple[BenefitFact, ...]]:
+    facts_by_id = {fact.fact_id: fact for fact in inventory.facts}
+    result: dict[str, list[BenefitFact]] = {}
+    for section in inventory.sections:
+        selected = [facts_by_id[fact_id] for fact_id in section.fact_ids if fact_id in facts_by_id]
+        if not selected:
+            selected = [fact for fact in inventory.facts if fact.section_id == section.section_id]
+        result.setdefault(section.section_id, []).extend(selected)
+    for fact in inventory.facts:
+        result.setdefault(fact.section_id, []).append(fact)
+    return {
+        section_id: tuple({fact.fact_id: fact for fact in facts}.values())
+        for section_id, facts in result.items()
+    }
+
+
+def _section_evidence_ids(
+    section: BenefitSection | None,
+    facts_by_section: dict[str, tuple[BenefitFact, ...]] | None = None,
+) -> set[str]:
+    if section is None:
+        return set()
+    ids = set(section.evidence_ids)
+    for fact in (facts_by_section or {}).get(section.section_id, ()):
+        ids.update(fact.evidence_ids)
+    return ids
+
+
+def _evidence_by_id(evidence: Sequence[EvidenceRef]) -> dict[str, tuple[EvidenceRef, ...]]:
+    result: dict[str, list[EvidenceRef]] = {}
+    for item in evidence:
+        result.setdefault(item.evidence_id, []).append(item)
+    return {key: tuple(value) for key, value in result.items()}
+
+
+def _unique_evidence(evidence: Iterable[EvidenceRef]) -> tuple[EvidenceRef, ...]:
+    result: dict[tuple[str, str], EvidenceRef] = {}
+    for item in evidence:
+        result[(item.source_sha256, item.evidence_id)] = item
+    return tuple(result.values())
+
+
+def _evidence_sort_key(item: EvidenceRef) -> tuple[Any, ...]:
+    context = item.table_context
+    return (
+        item.source_filename,
+        item.pdf_page,
+        item.section_path,
+        context.table_id if context is not None else "",
+        context.row_index if context is not None else -1,
+        context.column_index if context is not None else -1,
+        item.evidence_id,
+    )
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
