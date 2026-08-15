@@ -50,6 +50,8 @@ class BenchmarkMetrics:
     negative_control_violations: tuple[str, ...] = ()
     gate_failed: bool = False
     gate_reason: str | None = None
+    rejected_issue_ids: tuple[str, ...] = ()
+    rejected_issue_messages: tuple[str, ...] = ()
 
     @property
     def review_burden(self) -> int:
@@ -346,30 +348,47 @@ def _issue_is_unsupported(issue: VerificationIssue) -> bool:
 
 
 def _rejected_materialities(result: Any) -> dict[str, Materiality]:
-    verification = getattr(result, "verification", None)
-    if verification is None:
-        return {}
     rejected: dict[str, Materiality] = {}
-    for issue in verification.issues:
-        if _issue_is_unsupported(issue):
+    for issue in _rejected_issues(result):
+        if issue.finding_id is not None:
             rejected.setdefault(issue.finding_id, issue.severity)
     return rejected
+
+
+def _rejected_issues(result: Any) -> tuple[VerificationIssue, ...]:
+    verification = (
+        result
+        if isinstance(result, VerificationResult)
+        else getattr(result, "verification", None)
+    )
+    if not isinstance(verification, VerificationResult):
+        return ()
+    return tuple(issue for issue in verification.issues if _issue_is_unsupported(issue))
+
+
+def _scoring_gate_reason(sample_result: Any) -> str | None:
+    if isinstance(sample_result, PipelineResult):
+        if sample_result.run_status is not RunStatus.COMPLETE:
+            return f"run_status is {sample_result.run_status.value}"
+        if sample_result.verification is None:
+            return "verification is missing"
+        if not sample_result.verification.complete:
+            return "verification is incomplete"
+        return None
+    if isinstance(sample_result, VerificationResult):
+        return None if sample_result.complete else "verification is incomplete"
+    return (
+        "unsupported scoring input; PipelineResult or VerificationResult "
+        f"required, got {type(sample_result).__name__}"
+    )
 
 
 def score_against_gold(sample_result: Any, gold: Mapping[str, Any]) -> BenchmarkMetrics:
     """Score findings deterministically against one-to-one provisional anchors."""
 
-    gate_reason: str | None = None
-    if isinstance(sample_result, PipelineResult):
-        if sample_result.run_status is not RunStatus.COMPLETE:
-            gate_reason = f"run_status is {sample_result.run_status.value}"
-        elif sample_result.verification is None:
-            gate_reason = "verification is missing"
-        elif not sample_result.verification.complete:
-            gate_reason = "verification is incomplete"
-    elif isinstance(sample_result, VerificationResult) and not sample_result.complete:
-        gate_reason = "verification is incomplete"
+    gate_reason = _scoring_gate_reason(sample_result)
     if gate_reason is not None:
+        rejected_issues = _rejected_issues(sample_result)
         rejected = _rejected_materialities(sample_result)
         return BenchmarkMetrics(
             recall={},
@@ -383,6 +402,10 @@ def score_against_gold(sample_result: Any, gold: Mapping[str, Any]) -> Benchmark
             extras=(),
             gate_failed=True,
             gate_reason=gate_reason,
+            rejected_issue_ids=tuple(
+                issue.finding_id for issue in rejected_issues if issue.finding_id is not None
+            ),
+            rejected_issue_messages=tuple(issue.message for issue in rejected_issues),
         )
 
     anchors = tuple(gold["anchors"])
@@ -1003,13 +1026,31 @@ def test_absence_marker_without_pipeline_candidate_context_does_not_match(
     gold: Mapping[str, Any],
 ) -> None:
     added = next(item for item in _FIXED_SAMPLE_FINDINGS if item.finding_id == "sample-carrum-health-added")
-    assessment = AssessmentBatch(packets=(), findings=(added,), complete=True)
+    assessment = AssessmentBatch(packets=(), findings=(added,), complete=False)
 
     batch_metrics = score_against_gold(assessment, gold)
     tuple_metrics = score_against_gold((added,), gold)
 
-    assert "carrum-health-added" not in batch_metrics.matched_anchor_ids
-    assert "carrum-health-added" not in tuple_metrics.matched_anchor_ids
+    assert batch_metrics.gate_failed is True
+    assert tuple_metrics.gate_failed is True
+    assert batch_metrics.recall == {}
+    assert tuple_metrics.recall == {}
+
+
+def test_scorer_rejects_non_verification_input_shapes_as_incomplete(
+    gold: Mapping[str, Any],
+) -> None:
+    finding = next(
+        item for item in _FIXED_SAMPLE_FINDINGS if item.finding_id == "sample-medical-premiums"
+    )
+    assessment = AssessmentBatch(packets=(), findings=(finding,), complete=False)
+
+    for value in (assessment, (finding,), [finding]):
+        metrics = score_against_gold(value, gold)
+        assert metrics.gate_failed is True
+        assert metrics.gate_reason is not None
+        assert "PipelineResult or VerificationResult" in metrics.gate_reason
+        assert metrics.recall == {}
 
 
 def test_absence_candidate_requires_matching_structure_and_search_alignment(
@@ -1125,8 +1166,22 @@ def test_scorer_returns_gate_failed_metrics_for_incomplete_pipeline_or_verificat
     gold: Mapping[str, Any],
 ) -> None:
     incomplete_pipeline = _sample_pipeline_result(verification_complete=False)
+    rejected_finding = next(
+        finding
+        for finding in _FIXED_SAMPLE_FINDINGS
+        if finding.finding_id == "sample-hsa-contribution-limits"
+    )
+    rejected_issue = VerificationIssue(
+        code="unsupported_claim",
+        finding_id=rejected_finding.finding_id,
+        severity=rejected_finding.materiality,
+        message="verifier rejected high-severity claim",
+    )
     incomplete_verification = incomplete_pipeline.verification
     assert incomplete_verification is not None
+    incomplete_verification = incomplete_verification.model_copy(
+        update={"issues": (rejected_issue,)}
+    )
 
     pipeline_metrics = score_against_gold(incomplete_pipeline, gold)
     verification_metrics = score_against_gold(incomplete_verification, gold)
@@ -1135,6 +1190,28 @@ def test_scorer_returns_gate_failed_metrics_for_incomplete_pipeline_or_verificat
     assert pipeline_metrics.recall == {}
     assert verification_metrics.gate_failed is True
     assert verification_metrics.recall == {}
+    assert verification_metrics.rejected_issue_ids == (rejected_issue.finding_id,)
+    assert verification_metrics.rejected_issue_messages == (rejected_issue.message,)
+
+
+def test_complete_verification_result_remains_a_valid_scoring_input(
+    gold: Mapping[str, Any],
+) -> None:
+    finding = next(
+        item for item in _FIXED_SAMPLE_FINDINGS if item.finding_id == "sample-healthcare-fsa-limit"
+    )
+    anchor = dict(
+        next(item for item in gold["anchors"] if item["anchor_id"] == "healthcare-fsa-limit")
+    )
+    anchor["old_pages"] = []
+    anchor["new_pages"] = []
+    verification = _sample_pipeline_result((finding,)).verification
+    assert verification is not None
+
+    metrics = score_against_gold(verification, {"anchors": (anchor,)})
+
+    assert metrics.gate_failed is False
+    assert metrics.matched_anchor_ids == ("healthcare-fsa-limit",)
 
 
 def test_fixed_fixture_is_independent_from_gold_and_missing_finding_drops_recall(
