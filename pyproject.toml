@@ -22,7 +22,10 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers"
+addopts = "-ra --strict-markers -m 'not live_gemini'"
+markers = [
+  "live_gemini: opt-in test that invokes the installed Gemini CLI preflight",
+]
 
 [tool.ruff]
 line-length = 100
