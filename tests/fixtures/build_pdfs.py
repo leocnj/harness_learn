@@ -74,6 +74,21 @@ def build_image_only_pdf(tmp_path: Path) -> Path:
     return pdf_path
 
 
+def build_mixed_content_pdf(tmp_path: Path) -> Path:
+    pdf_path = tmp_path / "mixed-content.pdf"
+    png_path = tmp_path / "mixed-content-source.png"
+    png_path.write_bytes(ONE_BY_ONE_PNG)
+
+    doc = canvas.Canvas(str(pdf_path), pagesize=letter)
+    doc.setFont("Helvetica-Bold", 14)
+    doc.drawString(72, 740, "Benefits Snapshot")
+    doc.setFont("Helvetica", 11)
+    doc.drawString(72, 710, "Printed Page 3")
+    doc.drawImage(ImageReader(BytesIO(png_path.read_bytes())), 72, 520, width=180, height=120)
+    doc.save()
+    return pdf_path
+
+
 def build_encrypted_pdf(tmp_path: Path) -> Path:
     source_pdf = build_two_page_text_pdf(tmp_path)
     encrypted_pdf = tmp_path / "encrypted.pdf"
@@ -128,4 +143,3 @@ def build_merged_heading_table_pdf(tmp_path: Path) -> Path:
     table.drawOn(doc, 72, 596)
     doc.save()
     return pdf_path
-
