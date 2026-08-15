@@ -33,6 +33,7 @@ _EVIDENCE_STATUS_ORDER = {
 }
 _SENSITIVE_KEY_PREFIXES = (
     "access_token",
+    "auth_token",
     "api_key",
     "api_token",
     "authorization",
@@ -43,6 +44,7 @@ _SENSITIVE_KEY_PREFIXES = (
     "credentials",
     "model_output",
     "model_response",
+    "id_token",
     "oauth",
     "password",
     "prompt",
@@ -54,6 +56,7 @@ _SENSITIVE_KEY_PREFIXES = (
 )
 _SENSITIVE_EXACT_KEYS = {
     "access_token",
+    "auth_token",
     "api_key",
     "api_token",
     "authorization",
@@ -63,6 +66,7 @@ _SENSITIVE_EXACT_KEYS = {
     "credentials",
     "model_output",
     "model_response",
+    "id_token",
     "oauth_token",
     "password",
     "prompt",
@@ -76,12 +80,19 @@ _SENSITIVE_EXACT_KEYS = {
 _SENSITIVE_STRING_PATTERNS = (
     re.compile(
         r"(?i)\b(?:raw(?:[_\s-]+model)?[_\s-]+(?:response|output)|"
-        r"model[_\s-]+(?:response|output)|api[_\s-]*key|prompt|response)"
+        r"model[_\s-]+(?:response|output)|prompt)"
         r"\s*[:=]\s*[^;\n]*"
     ),
     re.compile(
-        r"(?i)\b(?:access|refresh|api|bearer)?[_\s-]*token\s*[:=]\s*"
+        r"(?i)\b(?:[a-z0-9]+[_-])?api[_\s-]*key\s*[:=]\s*"
+        r"[^,;\s]+"
+    ),
+    re.compile(
+        r"(?i)\b(?:access|refresh|api|bearer|auth|id)[_\s-]*token\s*[:=]\s*"
         r"(?:bearer\s+)?[^,;\s]+"
+    ),
+    re.compile(
+        r"(?i)\b(?:response|token)\s*=\s*(?:bearer\s+)?[^,;\s]+"
     ),
     re.compile(
         r"(?i)\b(?:authorization|cookie|cookies|secret|password|"
@@ -564,7 +575,7 @@ def _safe_string(value: str) -> str:
 def _md(value: object) -> str:
     if value is None:
         return "—"
-    text = str(value).replace("\\", "\\\\")
+    text = _safe_string(str(value)).replace("\\", "\\\\")
     text = text.replace("\r", " ").replace("\n", " ")
     text = html.escape(text, quote=False).replace("`", "&#96;")
     for character in ("[", "]", "(", ")", "*", "_", "~", "#", "|"):
