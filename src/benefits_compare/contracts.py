@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, TypeAlias
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-Sha256Str: TypeAlias = str
-BBox: TypeAlias = tuple[float, float, float, float]
-StringMap: TypeAlias = dict[str, str]
-JsonMap: TypeAlias = dict[str, Any]
+type Sha256Str = str
+type BBox = tuple[float, float, float, float]
+type StringMap = dict[str, str]
+type JsonMap = dict[str, Any]
 
 
 class FrozenContract(BaseModel):
@@ -68,6 +68,7 @@ class AlignmentStatus(StableStrEnum):
 class ExtractionStatus(StableStrEnum):
     TEXT = "text"
     PARTIAL = "partial"
+    EMPTY = "empty"
     IMAGE_ONLY = "image_only"
 
 
@@ -183,9 +184,11 @@ class SectionAlignment(FrozenContract):
     def validate_disposition(self) -> SectionAlignment:
         if self.old_section_id is None and self.new_section_id is None:
             raise ValueError("at least one section identifier is required")
-        if self.status in {AlignmentStatus.MATCHED, AlignmentStatus.AMBIGUOUS}:
-            if self.old_section_id is None or self.new_section_id is None:
-                raise ValueError("matched and ambiguous alignments require both section identifiers")
+        if (
+            self.status in {AlignmentStatus.MATCHED, AlignmentStatus.AMBIGUOUS}
+            and (self.old_section_id is None or self.new_section_id is None)
+        ):
+            raise ValueError("matched and ambiguous alignments require both section identifiers")
         if self.status is AlignmentStatus.OLD_ONLY and self.new_section_id is not None:
             raise ValueError("old_only alignments cannot carry a new section identifier")
         if self.status is AlignmentStatus.NEW_ONLY and self.old_section_id is not None:

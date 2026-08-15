@@ -33,7 +33,6 @@ from benefits_compare.contracts import (
     VerificationResult,
 )
 
-
 MODEL_FIELDS = {
     TableContext: ("table_id", "row_index", "column_index", "row_labels", "column_labels"),
     EvidenceRef: (
@@ -223,6 +222,7 @@ def test_enum_values_match_downstream_contracts() -> None:
     assert tuple(member.value for member in ExtractionStatus) == (
         "text",
         "partial",
+        "empty",
         "image_only",
     )
 

@@ -105,10 +105,8 @@ def _extract_page(
     if has_images and not blocks and not tables:
         extraction_status = ExtractionStatus.IMAGE_ONLY
     elif not blocks and not tables:
-        extraction_status = ExtractionStatus.PARTIAL
+        extraction_status = ExtractionStatus.EMPTY
         warnings.append("empty page")
-    elif has_images:
-        extraction_status = ExtractionStatus.PARTIAL
     else:
         extraction_status = ExtractionStatus.TEXT
 
