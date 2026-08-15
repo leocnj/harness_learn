@@ -110,18 +110,7 @@ def run_comparison(
                 error_code=error_code,
                 snapshot={"approval": "approved"},
             )
-            return _write_incomplete_report(
-                request,
-                stages,
-                metadata,
-                old_inventory,
-                new_inventory,
-                alignments,
-                candidates,
-                assessment,
-                verification,
-                recovery_dir,
-            )
+            return _preflight_result(request, stages, metadata)
 
         metadata["versions"] = {"gemini_cli": preflight.version or "unknown"}
         if not preflight.complete:
@@ -136,18 +125,7 @@ def run_comparison(
                 error_code=error_code,
                 snapshot={"approval": "approved"},
             )
-            return _write_incomplete_report(
-                request,
-                stages,
-                metadata,
-                old_inventory,
-                new_inventory,
-                alignments,
-                candidates,
-                assessment,
-                verification,
-                recovery_dir,
-            )
+            return _preflight_result(request, stages, metadata)
         if preflight.model is not None and preflight.model != request.model:
             failures.append(_failure("preflight", "model_mismatch"))
             _record_stage(
@@ -158,18 +136,7 @@ def run_comparison(
                 error_code="model_mismatch",
                 snapshot={"approval": "approved"},
             )
-            return _write_incomplete_report(
-                request,
-                stages,
-                metadata,
-                old_inventory,
-                new_inventory,
-                alignments,
-                candidates,
-                assessment,
-                verification,
-                recovery_dir,
-            )
+            return _preflight_result(request, stages, metadata)
 
         _record_stage(
             stages,
@@ -538,14 +505,24 @@ def _preflight_rejection(
     warnings: tuple[str, ...],
 ) -> PipelineResult:
     metadata.setdefault("failures", []).append(_failure("preflight", error_code))
+    recovery_dir = _create_recovery_dir(Path(request.output), use_output_parent=False)
+    metadata["recovery_dir"] = str(recovery_dir)
     _record_stage(
         stages,
-        None,
+        recovery_dir,
         "preflight",
         RunStatus.INCOMPLETE,
         warnings=warnings,
         error_code=error_code,
     )
+    return _preflight_result(request, stages, metadata)
+
+
+def _preflight_result(
+    request: ComparisonRequest,
+    stages: list[StageRecord],
+    metadata: Mapping[str, Any],
+) -> PipelineResult:
     return _result(
         request,
         RunStatus.INCOMPLETE,
@@ -643,9 +620,9 @@ def _write_stage_snapshot(
     _write_json_atomic(recovery_dir / f"{ordinal:02d}-{stage.name}.json", payload)
 
 
-def _create_recovery_dir(output: Path) -> Path:
+def _create_recovery_dir(output: Path, *, use_output_parent: bool = True) -> Path:
     parent = output.expanduser().resolve().parent
-    directory = parent if parent.is_dir() else None
+    directory = parent if use_output_parent and parent.is_dir() else None
     return Path(tempfile.mkdtemp(prefix=".benefits-compare-run-", dir=directory))
 
 
@@ -676,12 +653,18 @@ def _write_json_atomic(path: Path, payload: object) -> None:
             os.fsync(directory_descriptor)
         finally:
             os.close(directory_descriptor)
-    except Exception:
+    except BaseException:
+        _cleanup_temporary_files(path.parent)
+        raise
+
+
+def _cleanup_temporary_files(directory: Path) -> None:
+    temporary_paths = {*directory.glob("*.tmp"), *directory.glob(".*.tmp")}
+    for temporary_path in temporary_paths:
         try:
             temporary_path.unlink()
-        except FileNotFoundError:
-            pass
-        raise
+        except OSError:
+            continue
 
 
 def _expected_artifact_paths(output: Path) -> dict[str, str]:
