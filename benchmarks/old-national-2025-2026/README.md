@@ -10,10 +10,12 @@ business decision.
 Each anchor records its descriptive category, canonical taxonomy category,
 materiality, old and new value, affected population, and the old/new PDF pages
 that should support it. Added items also require a `PipelineResult` with a
-structurally matching deterministic candidate, overlapping evidence, an
-`absence-search` detector source, and a relevant alignment search-term record
-for the document-wide absence search in the old booklet. The scorer does not
-accept a model-only synthetic absence flag. The deductible
+structurally matching deterministic candidate, overlapping evidence, and an
+`absence-search` detector source. Document-wide new-section additions require
+`NEW_ONLY` alignment status and nonempty matching search terms. A matched
+fact-level addition may have empty alignment search terms when its local
+fact-diff evidence and candidate provenance match. The scorer does not accept
+a model-only synthetic absence flag. The deductible
 footnote anchor is a low-materiality negative control: changed footnote numbers
 do not by themselves represent a substantive benefit change and are forbidden
 from satisfying recall.
@@ -32,7 +34,11 @@ control is reported as a `negative_control_violation`.
 Low-severity packet warnings, including a recorded schema-repair attempt, do
 not count as unsupported claims when the finding remains accepted and
 verification is complete. Unsupported metrics use rejected findings and
-support/conflict/missing-evidence verification failures.
+support/conflict/missing-evidence verification failures. Direct scoring of an
+incomplete `PipelineResult` or `VerificationResult` returns explicit
+gate-failed metrics rather than valid recall. A verified finding population
+may be narrower than the deterministic candidate population when all other
+dimensions remain compatible; disjoint populations still reject.
 
 Offline sample checks compute the PDF SHA-256 values at test time and compare
 them with the hashes returned by ingestion. Hashes are intentionally not

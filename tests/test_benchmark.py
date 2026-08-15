@@ -48,6 +48,8 @@ class BenchmarkMetrics:
     matched_anchor_ids: tuple[str, ...]
     extras: tuple[str, ...]
     negative_control_violations: tuple[str, ...] = ()
+    gate_failed: bool = False
+    gate_reason: str | None = None
 
     @property
     def review_burden(self) -> int:
@@ -210,9 +212,9 @@ def _candidate_claim_matches(finding: Any, candidate: Any) -> bool:
         return False
     if _signature(_value(finding, "new_value")) != _signature(_value(candidate, "new_value")):
         return False
-    if _population_signature(_value(finding, "affected_population")) != _population_signature(
-        _value(candidate, "affected_population")
-    ):
+    finding_population = _population_signature(_value(finding, "affected_population"))
+    candidate_population = _population_signature(_value(candidate, "affected_population"))
+    if not finding_population.issubset(candidate_population):
         return False
     for side in ("old", "new"):
         finding_ids = set(_value(finding, f"{side}_evidence_ids", ()))
@@ -266,11 +268,22 @@ def _absence_alignment_matches(
         change_type = _text(_value(finding, "change_type"))
         status = _text(_value(alignment, "status"))
         if change_type == ChangeType.ADDED.value:
-            if status != AlignmentStatus.NEW_ONLY.value:
+            if status == AlignmentStatus.NEW_ONLY.value:
+                alignment_evidence = _section_evidence_ids(
+                    result.new_inventory, _value(alignment, "new_section_id")
+                )
+            elif status == AlignmentStatus.MATCHED.value:
+                alignment_evidence = _section_evidence_ids(
+                    result.old_inventory, _value(alignment, "old_section_id")
+                ) | _section_evidence_ids(
+                    result.new_inventory, _value(alignment, "new_section_id")
+                )
+                if "fact diff" not in {
+                    _normalized(source) for source in _value(candidate, "detector_sources", ())
+                }:
+                    continue
+            else:
                 continue
-            alignment_evidence = _section_evidence_ids(
-                result.new_inventory, _value(alignment, "new_section_id")
-            )
         elif change_type == ChangeType.REMOVED.value:
             if status != AlignmentStatus.OLD_ONLY.value:
                 continue
@@ -282,9 +295,15 @@ def _absence_alignment_matches(
         if not candidate_evidence.intersection(alignment_evidence):
             continue
         alignment_terms = _normalized(" ".join(_value(alignment, "absence_search_terms", ())))
-        if expected_terms and not all(term in alignment_terms for term in expected_terms):
+        if status == AlignmentStatus.NEW_ONLY.value and (
+            not expected_terms
+            or not alignment_terms
+            or not all(term in alignment_terms for term in expected_terms)
+        ):
             continue
-        if not alignment_terms:
+        if status == AlignmentStatus.MATCHED.value and expected_terms and not all(
+            term in alignment_terms for term in expected_terms
+        ):
             continue
         return True
     return False
@@ -339,6 +358,32 @@ def _rejected_materialities(result: Any) -> dict[str, Materiality]:
 
 def score_against_gold(sample_result: Any, gold: Mapping[str, Any]) -> BenchmarkMetrics:
     """Score findings deterministically against one-to-one provisional anchors."""
+
+    gate_reason: str | None = None
+    if isinstance(sample_result, PipelineResult):
+        if sample_result.run_status is not RunStatus.COMPLETE:
+            gate_reason = f"run_status is {sample_result.run_status.value}"
+        elif sample_result.verification is None:
+            gate_reason = "verification is missing"
+        elif not sample_result.verification.complete:
+            gate_reason = "verification is incomplete"
+    elif isinstance(sample_result, VerificationResult) and not sample_result.complete:
+        gate_reason = "verification is incomplete"
+    if gate_reason is not None:
+        rejected = _rejected_materialities(sample_result)
+        return BenchmarkMetrics(
+            recall={},
+            unsupported_reported={
+                materiality: sum(
+                    1 for severity in rejected.values() if severity.value == materiality
+                )
+                for materiality in ("critical", "high", "medium", "low")
+            },
+            matched_anchor_ids=(),
+            extras=(),
+            gate_failed=True,
+            gate_reason=gate_reason,
+        )
 
     anchors = tuple(gold["anchors"])
     findings = _findings(sample_result)
@@ -701,6 +746,33 @@ _FIXED_SAMPLE_FINDINGS = (
     ),
 )
 
+_MATCHED_FACT_FINDING = _contract_finding(
+    "sample-matched-fact-addition",
+    "coverage",
+    ChangeType.ADDED,
+    None,
+    "New matched fact",
+    "team member only",
+    None,
+    "new-matched-fact",
+    Materiality.MEDIUM,
+    detector_sources=("absence-search", "fact-diff", "positive-evidence"),
+)
+
+_MATCHED_FACT_GOLD = {
+    "anchor_id": "matched-fact-addition",
+    "category": "matched_fact_addition",
+    "canonical_category": "coverage",
+    "materiality": "medium",
+    "old_value": None,
+    "new_value": "New matched fact",
+    "affected_population": "team member only",
+    "old_pages": [],
+    "new_pages": [22],
+    "requires_old_absence_search": True,
+    "absence_search_terms": [],
+}
+
 _FIXED_EVIDENCE_PAGES = {
     "old-medical-premiums": ("old", 18),
     "new-medical-premiums": ("new", 20),
@@ -714,22 +786,45 @@ _FIXED_EVIDENCE_PAGES = {
     "new-parking-transit": ("new", 27),
     "old-hsa-contributions": ("old", 19),
     "new-hsa-contributions": ("new", 21),
+    "old-matched-fact": ("old", 12),
     "new-carrum-health": ("new", 13),
     "new-oshi-health": ("new", 14),
     "old-vytlone-network": ("old", 9),
     "new-vytlone-network": ("new", 10),
     "new-no-cost-maintenance": ("new", 4),
+    "new-matched-fact": ("new", 22),
     "old-medical-footnote": ("old", 8),
     "new-medical-footnote": ("new", 9),
 }
 
 _ABSENCE_ALIGNMENT_CONTEXT = {
-    "sample-carrum-health-added": ("alignment-carrum", "section-carrum", ("carrum", "health")),
-    "sample-oshi-health-added": ("alignment-oshi", "section-oshi", ("oshi", "health")),
+    "sample-carrum-health-added": (
+        "alignment-carrum",
+        None,
+        "section-carrum",
+        AlignmentStatus.NEW_ONLY,
+        ("carrum", "health"),
+    ),
+    "sample-oshi-health-added": (
+        "alignment-oshi",
+        None,
+        "section-oshi",
+        AlignmentStatus.NEW_ONLY,
+        ("oshi", "health"),
+    ),
     "sample-no-cost-maintenance-medication": (
         "alignment-maintenance-medication",
+        None,
         "section-maintenance-medication",
+        AlignmentStatus.NEW_ONLY,
         ("maintenance", "medication", "no cost"),
+    ),
+    "sample-matched-fact-addition": (
+        "alignment-matched-fact",
+        "section-old-matched-fact",
+        "section-new-matched-fact",
+        AlignmentStatus.MATCHED,
+        (),
     ),
 }
 
@@ -751,6 +846,7 @@ def _sample_pipeline_result(
     verification_complete: bool = True,
     issues: tuple[VerificationIssue, ...] = (),
 ) -> PipelineResult:
+    fixture_findings = (*_FIXED_SAMPLE_FINDINGS, _MATCHED_FACT_FINDING)
     old_evidence = tuple(
         EvidenceRef(
             evidence_id=evidence_id,
@@ -791,22 +887,37 @@ def _sample_pipeline_result(
             evidence_ids=fixed_finding.new_evidence_ids,
             entity_names=(),
         )
-        for fixed_finding in _FIXED_SAMPLE_FINDINGS
+        for fixed_finding in fixture_findings
         if fixed_finding.finding_id in _ABSENCE_ALIGNMENT_CONTEXT
-        for _, section_id, _ in (_ABSENCE_ALIGNMENT_CONTEXT[fixed_finding.finding_id],)
+        for _, _, section_id, _, _ in (_ABSENCE_ALIGNMENT_CONTEXT[fixed_finding.finding_id],)
     )
-    old_inventory = _sample_inventory("old.pdf", "a" * 64, old_evidence)
+    old_sections = tuple(
+        BenefitSection(
+            section_id=section_id,
+            heading="matched fact old section",
+            category="coverage",
+            parent_heading=None,
+            page_start=12,
+            page_end=12,
+            fact_ids=(),
+            evidence_ids=("old-matched-fact",),
+            entity_names=(),
+        )
+        for _, section_id, _, status, _ in _ABSENCE_ALIGNMENT_CONTEXT.values()
+        if section_id is not None and status is AlignmentStatus.MATCHED
+    )
+    old_inventory = _sample_inventory("old.pdf", "a" * 64, old_evidence, old_sections)
     new_inventory = _sample_inventory("new.pdf", "b" * 64, new_evidence, new_sections)
     alignments = tuple(
         SectionAlignment(
             alignment_id=alignment_id,
-            old_section_id=None,
-            new_section_id=section_id,
+            old_section_id=old_section_id,
+            new_section_id=new_section_id,
             score=1.0,
-            status=AlignmentStatus.NEW_ONLY,
+            status=status,
             absence_search_terms=search_terms,
         )
-        for alignment_id, section_id, search_terms in _ABSENCE_ALIGNMENT_CONTEXT.values()
+        for alignment_id, old_section_id, new_section_id, status, search_terms in _ABSENCE_ALIGNMENT_CONTEXT.values()
     )
     verification = VerificationResult(
         findings=findings,
@@ -959,6 +1070,71 @@ def test_low_packet_warning_on_accepted_finding_is_not_unsupported(
     assert metrics.unsupported_reported["high"] == 0
     assert metrics.unsupported_reported["medium"] == 0
     assert metrics.unsupported_reported["low"] == 0
+
+
+def test_matched_fact_addition_allows_empty_alignment_search_terms() -> None:
+    metrics = score_against_gold(
+        _sample_pipeline_result((_MATCHED_FACT_FINDING,)),
+        {"anchors": (_MATCHED_FACT_GOLD,)},
+    )
+
+    assert "matched-fact-addition" in metrics.matched_anchor_ids
+
+
+def test_matched_fact_addition_requires_fact_diff_and_local_evidence() -> None:
+    no_fact_diff = _MATCHED_FACT_FINDING.model_copy(
+        update={"detector_sources": ("absence-search", "positive-evidence")}
+    )
+    wrong_evidence = _MATCHED_FACT_FINDING.model_copy(
+        update={"new_evidence_ids": ("new-unrelated-fact",)}
+    )
+    for finding in (no_fact_diff, wrong_evidence):
+        metrics = score_against_gold(
+            _sample_pipeline_result((finding,)),
+            {"anchors": (_MATCHED_FACT_GOLD,)},
+        )
+        assert "matched-fact-addition" not in metrics.matched_anchor_ids
+
+
+def test_claimed_population_may_be_narrower_than_candidate_but_not_disjoint(
+    gold: Mapping[str, Any],
+) -> None:
+    claimed = next(
+        finding for finding in _FIXED_SAMPLE_FINDINGS if finding.finding_id == "sample-carrum-health-added"
+    )
+    broader_candidate = claimed.model_copy(
+        update={"affected_population": "team member only and eligible dependents"}
+    )
+    disjoint_candidate = claimed.model_copy(update={"affected_population": "spouse only"})
+    narrower_result = _sample_pipeline_result((claimed,)).model_copy(
+        update={"candidates": (broader_candidate,)}
+    )
+    disjoint_result = _sample_pipeline_result((claimed,)).model_copy(
+        update={"candidates": (disjoint_candidate,)}
+    )
+
+    assert "carrum-health-added" in score_against_gold(
+        narrower_result, gold
+    ).matched_anchor_ids
+    assert "carrum-health-added" not in score_against_gold(
+        disjoint_result, gold
+    ).matched_anchor_ids
+
+
+def test_scorer_returns_gate_failed_metrics_for_incomplete_pipeline_or_verification(
+    gold: Mapping[str, Any],
+) -> None:
+    incomplete_pipeline = _sample_pipeline_result(verification_complete=False)
+    incomplete_verification = incomplete_pipeline.verification
+    assert incomplete_verification is not None
+
+    pipeline_metrics = score_against_gold(incomplete_pipeline, gold)
+    verification_metrics = score_against_gold(incomplete_verification, gold)
+
+    assert pipeline_metrics.gate_failed is True
+    assert pipeline_metrics.recall == {}
+    assert verification_metrics.gate_failed is True
+    assert verification_metrics.recall == {}
 
 
 def test_fixed_fixture_is_independent_from_gold_and_missing_finding_drops_recall(
