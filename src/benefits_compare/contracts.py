@@ -21,7 +21,7 @@ class StableStrEnum(str, Enum):
 
 class DataClassification(StableStrEnum):
     PUBLIC = "public"
-    APPROVED_INTERNAL = "approved_internal"
+    APPROVED_INTERNAL = "approved-internal"
 
 
 class Materiality(StableStrEnum):

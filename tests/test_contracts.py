@@ -189,7 +189,7 @@ def test_materiality_and_status_values_are_stable() -> None:
 
 
 def test_enum_values_match_downstream_contracts() -> None:
-    assert tuple(member.value for member in DataClassification) == ("public", "approved_internal")
+    assert tuple(member.value for member in DataClassification) == ("public", "approved-internal")
     assert tuple(member.value for member in Materiality) == ("low", "medium", "high", "critical")
     assert tuple(member.value for member in EvidenceStatus) == (
         "complete",
