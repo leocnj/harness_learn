@@ -9,7 +9,26 @@ from typing import Any
 
 import pytest
 
-from benefits_compare.contracts import ExtractionStatus
+from benefits_compare.contracts import (
+    AssessedFinding,
+    AssessmentBatch,
+    ChangeType,
+    ComparisonRequest,
+    CoverageLedger,
+    DataClassification,
+    DocumentArtifact,
+    DocumentInventory,
+    EvidenceRef,
+    EvidenceStatus,
+    ExtractionStatus,
+    Materiality,
+    PageArtifact,
+    PipelineResult,
+    ReviewStatus,
+    RunStatus,
+    VerificationIssue,
+    VerificationResult,
+)
 from benefits_compare.ingest import extract_pdf, sha256_file
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +43,7 @@ class BenchmarkMetrics:
     unsupported_reported: dict[str, int]
     matched_anchor_ids: tuple[str, ...]
     extras: tuple[str, ...]
+    negative_control_violations: tuple[str, ...] = ()
 
     @property
     def review_burden(self) -> int:
@@ -49,6 +69,39 @@ def _signature(value: Any) -> str:
     return re.sub(r"\s+", " ", normalized)
 
 
+_CATEGORY_ALIASES = {
+    "coverage": {
+        "coverage",
+        "medical",
+        "medical premium",
+        "medical premiums",
+        "carrum health",
+        "oshi health",
+        "pharmacy network",
+        "prescription medication",
+        "medical deductible footnote",
+    },
+    "funding": {
+        "funding",
+        "hsa contributions",
+        "healthcare fsa",
+        "dependent care fsa",
+        "fsa carryover",
+        "commuter benefits",
+    },
+    "administration": {"administration", "administrative"},
+    "eligibility": {"eligibility", "enrollment"},
+}
+
+
+def _canonical_category(value: Any) -> str:
+    normalized = _normalized(value)
+    for canonical, aliases in _CATEGORY_ALIASES.items():
+        if normalized in {_normalized(alias) for alias in aliases}:
+            return canonical
+    return normalized
+
+
 def _population_signature(value: Any) -> set[str]:
     normalized = _normalized(value)
     aliases = {
@@ -66,32 +119,15 @@ def _population_signature(value: Any) -> set[str]:
     return {token for token in normalized.split() if token}
 
 
-def _pages(value: Any, key: str) -> set[int]:
-    raw = _value(value, key, ())
-    if raw is None:
-        return set()
-    return {int(page) for page in raw}
-
-
-def _evidence_pages(finding: Any, side: str) -> set[int]:
-    explicit = _pages(finding, f"{side}_pages")
-    if explicit:
-        return explicit
-    raw = _value(finding, f"{side}_evidence_pages", ())
-    if raw:
-        return {int(page) for page in raw}
-    return set()
-
-
-def _is_supported(finding: Any) -> bool:
-    supported = _value(finding, "supported", None)
-    if supported is not None:
-        return bool(supported)
-    return _text(_value(finding, "evidence_status", "missing")) == "complete"
-
-
-def _finding_matches(finding: Any, anchor: Mapping[str, Any]) -> bool:
-    if _normalized(_value(finding, "benefit_category")) != _normalized(anchor["category"]):
+def _finding_matches(
+    finding: Any,
+    anchor: Mapping[str, Any],
+    evidence_pages: Mapping[str, Mapping[str, tuple[int, ...]]] | None = None,
+    absence_provenance: Mapping[str, bool] | None = None,
+) -> bool:
+    if _canonical_category(_value(finding, "benefit_category")) != _canonical_category(
+        anchor.get("canonical_category", anchor["category"])
+    ):
         return False
     if _signature(_value(finding, "old_value")) != _signature(anchor.get("old_value")):
         return False
@@ -103,19 +139,32 @@ def _finding_matches(finding: Any, anchor: Mapping[str, Any]) -> bool:
     if not expected_population.issubset(actual_population):
         return False
 
+    page_context = evidence_pages or {}
+    finding_pages = {
+        side: page_context.get(_text(_value(finding, "finding_id")), {}).get(side, ())
+        for side in ("old", "new")
+    }
     old_pages = set(anchor.get("old_pages", ()))
     new_pages = set(anchor.get("new_pages", ()))
-    if old_pages and not old_pages.intersection(_evidence_pages(finding, "old")):
+    if old_pages and not old_pages.intersection(finding_pages["old"]):
         return False
-    if new_pages and not new_pages.intersection(_evidence_pages(finding, "new")):
+    if new_pages and not new_pages.intersection(finding_pages["new"]):
         return False
-    return not anchor.get("requires_old_absence_search") or bool(
-        _value(finding, "old_absence_search", False)
-    )
+    if not anchor.get("requires_old_absence_search"):
+        return True
+    if absence_provenance is not None:
+        return bool(absence_provenance.get(_text(_value(finding, "finding_id")), False))
+    sources = {_normalized(source) for source in _value(finding, "detector_sources", ())}
+    return "absence search" in sources
 
 
 def _findings(result: Any) -> tuple[Any, ...]:
+    verification = getattr(result, "verification", None)
+    if verification is not None:
+        return tuple(verification.findings)
     if isinstance(result, Mapping):
+        if isinstance(result.get("verification"), Mapping):
+            return tuple(result["verification"].get("findings", ()))
         for key in ("findings", "verified_findings"):
             if key in result:
                 return tuple(result[key])
@@ -127,21 +176,83 @@ def _findings(result: Any) -> tuple[Any, ...]:
     return tuple(result) if isinstance(result, Iterable) else ()
 
 
+def _result_evidence_pages(result: Any) -> dict[str, dict[str, tuple[int, ...]]]:
+    old_inventory = _value(result, "old_inventory")
+    new_inventory = _value(result, "new_inventory")
+    pages: dict[str, dict[str, tuple[int, ...]]] = {}
+    # Page lookup is performed from finding evidence IDs, not from model fields.
+    for finding in _findings(result):
+        pages_for_finding = pages.setdefault(_text(_value(finding, "finding_id")), {})
+        for side, inventory in (("old", old_inventory), ("new", new_inventory)):
+            evidence_by_id = {
+                _text(_value(item, "evidence_id")): int(_value(item, "pdf_page"))
+                for item in _value(inventory, "evidence", ())
+            }
+            pages_for_finding[side] = tuple(
+                evidence_by_id[evidence_id]
+                for evidence_id in _value(finding, f"{side}_evidence_ids", ())
+                if evidence_id in evidence_by_id
+            )
+    return pages
+
+
+def _result_absence_provenance(result: Any) -> dict[str, bool] | None:
+    candidates = getattr(result, "candidates", None)
+    if candidates is None:
+        return None
+    candidate_sources = {
+        _text(_value(candidate, "finding_id")): {
+            _normalized(source) for source in _value(candidate, "detector_sources", ())
+        }
+        for candidate in candidates
+    }
+    return {
+        _text(_value(finding, "finding_id")): "absence search"
+        in candidate_sources.get(_text(_value(finding, "finding_id")), set())
+        for finding in _findings(result)
+    }
+
+
+def _rejected_materialities(result: Any) -> dict[str, Materiality]:
+    verification = getattr(result, "verification", None)
+    if verification is None:
+        return {}
+    rejected: dict[str, Materiality] = {}
+    for issue in verification.issues:
+        if issue.finding_id is not None:
+            rejected.setdefault(issue.finding_id, issue.severity)
+    return rejected
+
+
 def score_against_gold(sample_result: Any, gold: Mapping[str, Any]) -> BenchmarkMetrics:
     """Score findings deterministically against one-to-one provisional anchors."""
 
     anchors = tuple(gold["anchors"])
     findings = _findings(sample_result)
+    evidence_pages = _result_evidence_pages(sample_result)
+    absence_provenance = _result_absence_provenance(sample_result)
     used_findings: set[int] = set()
+    negative_indices: set[int] = set()
     matched: list[str] = []
+    negative_control_violations: list[str] = []
     matched_by_materiality: dict[str, int] = {}
     totals_by_materiality: dict[str, int] = {}
 
     for anchor in anchors:
+        if anchor.get("negative_control"):
+            for index, finding in enumerate(findings):
+                if _finding_matches(finding, anchor, evidence_pages, absence_provenance):
+                    negative_indices.add(index)
+                    negative_control_violations.append(
+                        _text(_value(finding, "finding_id", f"finding-{index}"))
+                    )
+            continue
         materiality = str(anchor["materiality"])
         totals_by_materiality[materiality] = totals_by_materiality.get(materiality, 0) + 1
         for index, finding in enumerate(findings):
-            if index in used_findings or not _finding_matches(finding, anchor):
+            if index in used_findings or not _finding_matches(
+                finding, anchor, evidence_pages, absence_provenance
+            ):
                 continue
             used_findings.add(index)
             matched.append(str(anchor["anchor_id"]))
@@ -152,17 +263,20 @@ def score_against_gold(sample_result: Any, gold: Mapping[str, Any]) -> Benchmark
         materiality: matched_by_materiality.get(materiality, 0) / total
         for materiality, total in totals_by_materiality.items()
     }
-    unsupported: dict[str, int] = {}
-    for finding in findings:
-        if _is_supported(finding):
-            continue
-        materiality = _text(_value(finding, "materiality", "unknown"))
+    unsupported: dict[str, int] = {
+        materiality.value: sum(
+            1 for rejected in _rejected_materialities(sample_result).values() if rejected.value == materiality.value
+        )
+        for materiality in Materiality
+    }
+    for index in negative_indices:
+        materiality = _text(_value(findings[index], "materiality", "unknown"))
         unsupported[materiality] = unsupported.get(materiality, 0) + 1
 
     extras = tuple(
         str(_value(finding, "finding_id", f"finding-{index}"))
         for index, finding in enumerate(findings)
-        if index not in used_findings
+        if index not in used_findings and index not in negative_indices
     )
     return BenchmarkMetrics(
         recall=recall,
@@ -172,6 +286,7 @@ def score_against_gold(sample_result: Any, gold: Mapping[str, Any]) -> Benchmark
         },
         matched_anchor_ids=tuple(matched),
         extras=extras,
+        negative_control_violations=tuple(negative_control_violations),
     )
 
 
@@ -180,28 +295,14 @@ def gold() -> dict[str, Any]:
     return json.loads(GOLD_PATH.read_text(encoding="utf-8"))
 
 
-def _sample_finding(anchor: Mapping[str, Any], index: int) -> dict[str, Any]:
-    return {
-        "finding_id": f"sample-{index}",
-        "benefit_category": anchor["category"],
-        "old_value": anchor["old_value"],
-        "new_value": anchor["new_value"],
-        "affected_population": anchor["affected_population"],
-        "materiality": anchor["materiality"],
-        "evidence_status": "complete",
-        "supported": True,
-        "old_pages": anchor.get("old_pages", ()),
-        "new_pages": anchor.get("new_pages", ()),
-        "old_absence_search": anchor.get("requires_old_absence_search", False),
-    }
-
-
 @pytest.fixture
-def sample_result(gold: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
-    return tuple(
-        _sample_finding(anchor, index)
-        for index, anchor in enumerate(gold["anchors"])
-        if not anchor.get("negative_control", False)
+def sample_result() -> PipelineResult:
+    return _sample_pipeline_result(
+        tuple(
+            finding
+            for finding in _FIXED_SAMPLE_FINDINGS
+            if not finding.finding_id.endswith("footnote-number")
+        )
     )
 
 
@@ -216,25 +317,20 @@ def test_gold_recall_gates(sample_result: Any, gold: Mapping[str, Any]) -> None:
 
 
 def test_extras_are_review_burden_not_false_recall(gold: Mapping[str, Any]) -> None:
-    expected = [
-        _sample_finding(anchor, index)
-        for index, anchor in enumerate(gold["anchors"])
-        if not anchor.get("negative_control", False)
-    ]
-    expected.append(
-        {
-            "finding_id": "extra-review-item",
-            "benefit_category": "unseeded-category",
-            "old_value": "old",
-            "new_value": "new",
-            "affected_population": "team member only",
-            "materiality": "low",
-            "evidence_status": "complete",
-            "supported": True,
-        }
+    extra = _contract_finding(
+        "extra-review-item",
+        "administration",
+        ChangeType.ADDED,
+        None,
+        "unseeded change",
+        "team member only",
+        None,
+        None,
+        Materiality.LOW,
     )
+    expected = (*sample_result_without_negative_control(), extra)
 
-    metrics = score_against_gold(tuple(expected), gold)
+    metrics = score_against_gold(_sample_pipeline_result(expected), gold)
 
     assert metrics.recall["high"] == 1.0
     assert metrics.review_burden == 1
@@ -244,16 +340,20 @@ def test_extras_are_review_burden_not_false_recall(gold: Mapping[str, Any]) -> N
 def test_score_requires_value_population_and_page_overlap(
     gold: Mapping[str, Any],
 ) -> None:
-    anchor = next(item for item in gold["anchors"] if item["anchor_id"] == "healthcare-fsa-limit")
-    wrong = _sample_finding(anchor, 1)
-    wrong["new_value"] = "$3,500"
-    wrong["affected_population"] = "spouse"
-    wrong["new_pages"] = (999,)
+    wrong = next(
+        finding for finding in _FIXED_SAMPLE_FINDINGS if finding.finding_id == "sample-healthcare-fsa-limit"
+    ).model_copy(
+        update={
+            "new_value": "$3,500",
+            "affected_population": "spouse",
+            "new_evidence_ids": ("new-wrong",),
+        }
+    )
 
-    metrics = score_against_gold((wrong,), gold)
+    metrics = score_against_gold(_sample_pipeline_result((wrong,)), gold)
 
     assert metrics.recall["medium"] == 0.0
-    assert metrics.extras == ("sample-1",)
+    assert metrics.extras == ("sample-healthcare-fsa-limit",)
 
 
 def test_gold_is_provisional_until_sme_review(gold: Mapping[str, Any]) -> None:
@@ -301,7 +401,7 @@ def test_live_sample_comparison_is_opt_in(gold: Mapping[str, Any], tmp_path: Pat
     """Run the end-to-end acceptance gate only when explicitly selected."""
 
     old_path, new_path = _sample_paths_or_skip()
-    from benefits_compare.contracts import ComparisonRequest, DataClassification, RunStatus
+    from benefits_compare.contracts import ComparisonRequest, DataClassification
     from benefits_compare.gemini_cli import GeminiCliRunner
     from benefits_compare.pipeline import run_comparison
     from benefits_compare.settings import HarnessSettings
@@ -315,14 +415,436 @@ def test_live_sample_comparison_is_opt_in(gold: Mapping[str, Any], tmp_path: Pat
     )
     result = run_comparison(request, GeminiCliRunner(HarnessSettings.from_env()))
 
-    if result.run_status is RunStatus.INCOMPLETE:
-        diagnostics = result.metadata.get("failures", ())
-        assert diagnostics or any(stage.error_code for stage in result.stages)
-        pytest.fail(f"live comparison incomplete: {diagnostics}")
-    assert result.assessment is not None
-    metrics = score_against_gold(result.assessment, gold)
+    metrics = _score_live_result(result, gold)
     assert metrics.recall["critical"] == 1.0
     assert metrics.recall["high"] == 1.0
     assert metrics.recall["medium"] >= 0.95
     assert metrics.unsupported_reported["critical"] == 0
     assert metrics.unsupported_reported["high"] == 0
+
+
+def _contract_finding(
+    finding_id: str,
+    category: str,
+    change_type: ChangeType,
+    old_value: str | None,
+    new_value: str | None,
+    population: str,
+    old_evidence_id: str | None,
+    new_evidence_id: str | None,
+    materiality: Materiality,
+    *,
+    detector_sources: tuple[str, ...] = ("fact-diff",),
+) -> AssessedFinding:
+    return AssessedFinding(
+        finding_id=finding_id,
+        benefit_category=category,
+        secondary_tags=(),
+        change_type=change_type,
+        old_value=old_value,
+        new_value=new_value,
+        old_evidence_ids=() if old_evidence_id is None else (old_evidence_id,),
+        new_evidence_ids=() if new_evidence_id is None else (new_evidence_id,),
+        affected_population=population,
+        detector_sources=detector_sources,
+        materiality=materiality,
+        broker_impact="review sample",
+        confidence=1.0,
+        evidence_status=EvidenceStatus.COMPLETE,
+        review_status=ReviewStatus.PROVISIONAL_MACHINE_ASSISTED,
+    )
+
+
+_FIXED_SAMPLE_FINDINGS = (
+    _contract_finding(
+        "sample-medical-premiums",
+        "coverage",
+        ChangeType.NUMERIC_CHANGED,
+        "2025 medical premiums across plan, salary band, employment class, and coverage tier tables",
+        "2026 medical premiums across plan, salary band, employment class, and coverage tier tables",
+        "plan, salary band, employment class, coverage tier",
+        "old-medical-premiums",
+        "new-medical-premiums",
+        Materiality.CRITICAL,
+    ),
+    _contract_finding(
+        "sample-healthcare-fsa-limit",
+        "funding",
+        ChangeType.NUMERIC_CHANGED,
+        "$3,300",
+        "$3,400",
+        "team member only",
+        "old-healthcare-fsa",
+        "new-healthcare-fsa",
+        Materiality.MEDIUM,
+    ),
+    _contract_finding(
+        "sample-dependent-care-fsa-limit",
+        "funding",
+        ChangeType.NUMERIC_CHANGED,
+        "$5,000",
+        "$7,500",
+        "team member only",
+        "old-dependent-care-fsa",
+        "new-dependent-care-fsa",
+        Materiality.MEDIUM,
+    ),
+    _contract_finding(
+        "sample-fsa-carryover",
+        "funding",
+        ChangeType.NUMERIC_CHANGED,
+        "$660",
+        "$680",
+        "team member only",
+        "old-fsa-carryover",
+        "new-fsa-carryover",
+        Materiality.MEDIUM,
+    ),
+    _contract_finding(
+        "sample-parking-transit-limit",
+        "funding",
+        ChangeType.NUMERIC_CHANGED,
+        "$325 monthly parking and transit limit",
+        "$340 monthly parking and transit limit",
+        "team member only",
+        "old-parking-transit",
+        "new-parking-transit",
+        Materiality.MEDIUM,
+    ),
+    _contract_finding(
+        "sample-hsa-contribution-limits",
+        "funding",
+        ChangeType.NUMERIC_CHANGED,
+        "Employee HSA contributions $3,800 individual and $7,550 family; employer funding $500/$1,000",
+        "Employee HSA contributions $3,900 individual and $7,750 family; employer funding $500/$1,000",
+        "team member only and all other coverage tiers",
+        "old-hsa-contributions",
+        "new-hsa-contributions",
+        Materiality.HIGH,
+    ),
+    _contract_finding(
+        "sample-carrum-health-added",
+        "coverage",
+        ChangeType.ADDED,
+        None,
+        "Carrum Health",
+        "team member only",
+        None,
+        "new-carrum-health",
+        Materiality.MEDIUM,
+        detector_sources=("absence-search", "fact-diff", "positive-evidence"),
+    ),
+    _contract_finding(
+        "sample-oshi-health-added",
+        "coverage",
+        ChangeType.ADDED,
+        None,
+        "Oshi Health",
+        "team member only",
+        None,
+        "new-oshi-health",
+        Materiality.MEDIUM,
+        detector_sources=("absence-search", "fact-diff", "positive-evidence"),
+    ),
+    _contract_finding(
+        "sample-vytlone-network-rename",
+        "coverage",
+        ChangeType.ENTITY_CHANGED,
+        "MaxorPlus",
+        "VytlOne, with stated network continuity",
+        "team member only",
+        "old-vytlone-network",
+        "new-vytlone-network",
+        Materiality.LOW,
+    ),
+    _contract_finding(
+        "sample-no-cost-maintenance-medication",
+        "coverage",
+        ChangeType.ADDED,
+        None,
+        "maintenance medication provided at no cost under all plans",
+        "team member only",
+        None,
+        "new-no-cost-maintenance",
+        Materiality.MEDIUM,
+        detector_sources=("absence-search", "fact-diff", "positive-evidence"),
+    ),
+    _contract_finding(
+        "sample-medical-deductible-footnote-number",
+        "coverage",
+        ChangeType.QUALIFIER_CHANGED,
+        "medical deductible footnote numbers with embedded/non-embedded meanings",
+        "updated medical deductible footnote numbers with the same embedded/non-embedded meanings",
+        "team member only",
+        "old-medical-footnote",
+        "new-medical-footnote",
+        Materiality.LOW,
+    ),
+)
+
+_FIXED_EVIDENCE_PAGES = {
+    "old-medical-premiums": ("old", 18),
+    "new-medical-premiums": ("new", 20),
+    "old-healthcare-fsa": ("old", 4),
+    "new-healthcare-fsa": ("new", 4),
+    "old-dependent-care-fsa": ("old", 25),
+    "new-dependent-care-fsa": ("new", 27),
+    "old-fsa-carryover": ("old", 26),
+    "new-fsa-carryover": ("new", 28),
+    "old-parking-transit": ("old", 25),
+    "new-parking-transit": ("new", 27),
+    "old-hsa-contributions": ("old", 19),
+    "new-hsa-contributions": ("new", 21),
+    "new-carrum-health": ("new", 13),
+    "new-oshi-health": ("new", 14),
+    "old-vytlone-network": ("old", 9),
+    "new-vytlone-network": ("new", 10),
+    "new-no-cost-maintenance": ("new", 4),
+    "old-medical-footnote": ("old", 8),
+    "new-medical-footnote": ("new", 9),
+}
+
+
+def sample_result_without_negative_control() -> tuple[AssessedFinding, ...]:
+    return tuple(
+        finding
+        for finding in _FIXED_SAMPLE_FINDINGS
+        if finding.finding_id != "sample-medical-deductible-footnote-number"
+    )
+
+
+def _sample_pipeline_result(
+    findings: tuple[AssessedFinding, ...] = _FIXED_SAMPLE_FINDINGS,
+    *,
+    assessment_findings: tuple[AssessedFinding, ...] | None = None,
+    run_status: RunStatus = RunStatus.COMPLETE,
+    verification_complete: bool = True,
+    issues: tuple[VerificationIssue, ...] = (),
+) -> PipelineResult:
+    old_evidence = tuple(
+        EvidenceRef(
+            evidence_id=evidence_id,
+            source_filename="old.pdf",
+            source_sha256="a" * 64,
+            pdf_page=page,
+            printed_page=None,
+            section_path=(),
+            excerpt="fixed benchmark evidence",
+            extraction_method="text-block",
+        )
+        for evidence_id, (side, page) in _FIXED_EVIDENCE_PAGES.items()
+        if side == "old"
+    )
+    new_evidence = tuple(
+        EvidenceRef(
+            evidence_id=evidence_id,
+            source_filename="new.pdf",
+            source_sha256="b" * 64,
+            pdf_page=page,
+            printed_page=None,
+            section_path=(),
+            excerpt="fixed benchmark evidence",
+            extraction_method="text-block",
+        )
+        for evidence_id, (side, page) in _FIXED_EVIDENCE_PAGES.items()
+        if side == "new"
+    )
+    old_inventory = _sample_inventory("old.pdf", "a" * 64, old_evidence)
+    new_inventory = _sample_inventory("new.pdf", "b" * 64, new_evidence)
+    verification = VerificationResult(
+        findings=findings,
+        issues=issues,
+        coverage=CoverageLedger(
+            source_pages=(1,),
+            processed_pages=(1,),
+            section_ids=(),
+            aligned_section_ids=(),
+            candidate_ids=tuple(finding.finding_id for finding in findings),
+            assessed_candidate_ids=tuple(finding.finding_id for finding in findings),
+            packet_ids=("fixed-packet",),
+        ),
+        complete=verification_complete,
+    )
+    assessment = AssessmentBatch(
+        packets=(), findings=findings if assessment_findings is None else assessment_findings, complete=True
+    )
+    return PipelineResult(
+        request=ComparisonRequest(
+            old="old.pdf",
+            new="new.pdf",
+            output="output",
+            classification=DataClassification.APPROVED_INTERNAL,
+            model="gemini-3.5-flash",
+        ),
+        run_status=run_status,
+        stage_order=(),
+        stages=(),
+        old_inventory=old_inventory,
+        new_inventory=new_inventory,
+        alignments=(),
+        candidates=tuple(findings),
+        assessment=assessment,
+        verification=verification,
+        metadata={},
+    )
+
+
+def _sample_inventory(
+    filename: str,
+    digest: str,
+    evidence: tuple[EvidenceRef, ...],
+) -> DocumentInventory:
+    page = PageArtifact(
+        pdf_page=1,
+        printed_page=None,
+        blocks=(),
+        tables=(),
+        extraction_status=ExtractionStatus.TEXT,
+    )
+    document = DocumentArtifact(
+        source_path=filename,
+        source_filename=filename,
+        source_sha256=digest,
+        page_count=1,
+        pages=(page,),
+        complete=True,
+    )
+    return DocumentInventory(document=document, sections=(), facts=(), evidence=evidence)
+
+
+def test_contract_absence_provenance_matches_and_forged_marker_fails(
+    gold: Mapping[str, Any],
+) -> None:
+    added = next(item for item in _FIXED_SAMPLE_FINDINGS if item.finding_id == "sample-carrum-health-added")
+    valid = score_against_gold(_sample_pipeline_result((added,)), gold)
+    forged = added.model_copy(update={"detector_sources": ("fact-diff",)})
+    invalid = score_against_gold(_sample_pipeline_result((forged,)), gold)
+    no_candidate_provenance = score_against_gold(
+        _sample_pipeline_result((added,)).model_copy(update={"candidates": ()}), gold
+    )
+
+    assert "carrum-health-added" in valid.matched_anchor_ids
+    assert "carrum-health-added" not in invalid.matched_anchor_ids
+    assert "carrum-health-added" not in no_candidate_provenance.matched_anchor_ids
+
+
+def test_fixed_fixture_is_independent_from_gold_and_missing_finding_drops_recall(
+    gold: Mapping[str, Any],
+) -> None:
+    weakened_gold = json.loads(json.dumps(gold))
+    next(item for item in weakened_gold["anchors"] if item["anchor_id"] == "healthcare-fsa-limit")[
+        "new_value"
+    ] = "$3,401"
+    weakened_metrics = score_against_gold(_sample_pipeline_result(), weakened_gold)
+    missing_findings = tuple(
+        finding
+        for finding in _FIXED_SAMPLE_FINDINGS
+        if finding.finding_id != "sample-healthcare-fsa-limit"
+    )
+    missing_metrics = score_against_gold(_sample_pipeline_result(missing_findings), gold)
+
+    assert weakened_metrics.recall["medium"] < 0.95
+    assert missing_metrics.recall["medium"] < 0.95
+
+
+def test_category_alias_matches_taxonomy_and_wrong_category_is_rejected(
+    gold: Mapping[str, Any],
+) -> None:
+    medical = next(
+        finding for finding in _FIXED_SAMPLE_FINDINGS if finding.finding_id == "sample-medical-premiums"
+    )
+    matching = score_against_gold(_sample_pipeline_result((medical,)), gold)
+    mismatched = medical.model_copy(update={"benefit_category": "funding"})
+    rejected = score_against_gold(_sample_pipeline_result((mismatched,)), gold)
+
+    assert "medical-premiums" in matching.matched_anchor_ids
+    assert "medical-premiums" not in rejected.matched_anchor_ids
+
+
+def test_negative_control_is_forbidden_and_not_a_recall_target(
+    gold: Mapping[str, Any],
+) -> None:
+    footnote = next(
+        finding
+        for finding in _FIXED_SAMPLE_FINDINGS
+        if finding.finding_id == "sample-medical-deductible-footnote-number"
+    )
+    violation = score_against_gold(_sample_pipeline_result((footnote,)), gold)
+    clean = score_against_gold(
+        _sample_pipeline_result(
+            tuple(
+                finding
+                for finding in _FIXED_SAMPLE_FINDINGS
+                if finding.finding_id != footnote.finding_id
+            )
+        ),
+        gold,
+    )
+
+    assert violation.negative_control_violations == (footnote.finding_id,)
+    assert violation.unsupported_reported["low"] == 1
+    assert violation.recall.get("low", 0.0) == 0.0
+    assert "medical-deductible-footnote-number" not in violation.matched_anchor_ids
+    assert clean.negative_control_violations == ()
+
+
+def _score_live_result(result: PipelineResult, gold: Mapping[str, Any]) -> BenchmarkMetrics:
+    if result.run_status is not RunStatus.COMPLETE:
+        diagnostics = result.metadata.get("failures", ())
+        raise AssertionError(
+            f"live gate requires complete run, got {result.run_status.value}; diagnostics={diagnostics}"
+        )
+    if result.verification is None or not result.verification.complete:
+        issues = () if result.verification is None else result.verification.issues
+        raise AssertionError(f"live gate requires complete verification; issues={issues}")
+    return score_against_gold(result, gold)
+
+
+def test_live_gate_rejects_warnings_and_incomplete_verification(
+    gold: Mapping[str, Any],
+) -> None:
+    warning_result = _sample_pipeline_result(run_status=RunStatus.COMPLETE_WITH_WARNINGS)
+    incomplete_result = _sample_pipeline_result(verification_complete=False)
+
+    with pytest.raises(AssertionError, match="complete run"):
+        _score_live_result(warning_result, gold)
+    with pytest.raises(AssertionError, match="complete verification"):
+        _score_live_result(incomplete_result, gold)
+
+
+def test_scoring_uses_verified_findings_not_raw_assessment_output(
+    gold: Mapping[str, Any],
+) -> None:
+    result = _sample_pipeline_result(
+        findings=(),
+        assessment_findings=sample_result_without_negative_control(),
+    )
+
+    metrics = score_against_gold(result, gold)
+
+    assert metrics.matched_anchor_ids == ()
+
+
+def test_live_gate_counts_verifier_rejected_claim_as_unsupported(
+    gold: Mapping[str, Any],
+) -> None:
+    rejected = next(
+        finding for finding in _FIXED_SAMPLE_FINDINGS if finding.finding_id == "sample-hsa-contribution-limits"
+    )
+    result = _sample_pipeline_result(
+        findings=(),
+        verification_complete=False,
+        issues=(
+            VerificationIssue(
+                code="unsupported_claim",
+                finding_id=rejected.finding_id,
+                severity=rejected.materiality,
+                message="verifier rejected claim",
+            ),
+        ),
+    )
+    metrics = score_against_gold(result, gold)
+
+    assert metrics.unsupported_reported["high"] == 1
+    with pytest.raises(AssertionError, match="complete verification"):
+        _score_live_result(result, gold)

@@ -7,18 +7,25 @@ ground truth. An insurance SME must change the top-level `review_status` from
 `provisional_machine_assisted` to `sme_reviewed` before using the set for a
 business decision.
 
-Each anchor records its category, materiality, old and new value, affected
-population, and the old/new PDF pages that should support it. Added items also
-require a document-wide absence search in the old booklet. The deductible
+Each anchor records its descriptive category, canonical taxonomy category,
+materiality, old and new value, affected population, and the old/new PDF pages
+that should support it. Added items also require deterministic candidate
+provenance for a document-wide absence search in the old booklet; the scorer
+does not accept a model-only synthetic absence flag. The deductible
 footnote anchor is a low-materiality negative control: changed footnote numbers
-do not by themselves represent a substantive benefit change.
+do not by themselves represent a substantive benefit change and are forbidden
+from satisfying recall.
 
 The benchmark scorer in `tests/test_benchmark.py` matches each assessed finding
-to at most one anchor using normalized category, exact normalized old/new value
-signatures, affected-population compatibility, and overlap with the expected
-old/new evidence pages. Missing anchors count against recall. Findings that do
-not match an anchor are reported as review burden (`extras`); they do not make
-recall look better. Unsupported critical/high findings are counted separately.
+to at most one anchor using the current taxonomy/category aliases, exact
+normalized old/new value signatures, affected-population compatibility, and
+overlap between contract evidence IDs and the expected old/new evidence pages.
+For a `PipelineResult`, only `verification.findings` are scored; assessment
+output rejected by verification cannot satisfy recall. Missing anchors count
+against recall. Findings that do not match an anchor are reported as review
+burden (`extras`); they do not make recall look better. Unsupported claims
+rejected by verification are counted separately, and any matching negative
+control is reported as a `negative_control_violation`.
 
 Offline sample checks compute the PDF SHA-256 values at test time and compare
 them with the hashes returned by ingestion. Hashes are intentionally not
@@ -31,7 +38,8 @@ The default suite is offline and does not invoke Gemini:
 uv run pytest -m "not live_gemini" tests/test_benchmark.py
 ```
 
-The live acceptance test is opt-in only and was not run for Task 13:
+The live acceptance test is opt-in only, requires exactly `run_status ==
+complete` and `verification.complete == true`, and was not run for Task 13:
 
 ```text
 uv run pytest -m live_gemini tests/test_benchmark.py -v

@@ -19,6 +19,7 @@
     {
       "anchor_id": "medical-premiums",
       "category": "medical_premiums",
+      "canonical_category": "coverage",
       "materiality": "critical",
       "old_value": "2025 medical premiums across plan, salary band, employment class, and coverage tier tables",
       "new_value": "2026 medical premiums across plan, salary band, employment class, and coverage tier tables",
@@ -30,6 +31,7 @@
     {
       "anchor_id": "healthcare-fsa-limit",
       "category": "healthcare_fsa",
+      "canonical_category": "funding",
       "materiality": "medium",
       "old_value": "$3,300",
       "new_value": "$3,400",
@@ -41,6 +43,7 @@
     {
       "anchor_id": "dependent-care-fsa-limit",
       "category": "dependent_care_fsa",
+      "canonical_category": "funding",
       "materiality": "medium",
       "old_value": "$5,000",
       "new_value": "$7,500",
@@ -52,6 +55,7 @@
     {
       "anchor_id": "fsa-carryover",
       "category": "fsa_carryover",
+      "canonical_category": "funding",
       "materiality": "medium",
       "old_value": "$660",
       "new_value": "$680",
@@ -63,6 +67,7 @@
     {
       "anchor_id": "parking-transit-limit",
       "category": "commuter_benefits",
+      "canonical_category": "funding",
       "materiality": "medium",
       "old_value": "$325 monthly parking and transit limit",
       "new_value": "$340 monthly parking and transit limit",
@@ -74,6 +79,7 @@
     {
       "anchor_id": "hsa-contribution-limits",
       "category": "hsa_contributions",
+      "canonical_category": "funding",
       "materiality": "high",
       "old_value": "Employee HSA contributions $3,800 individual and $7,550 family; employer funding $500/$1,000",
       "new_value": "Employee HSA contributions $3,900 individual and $7,750 family; employer funding $500/$1,000",
@@ -85,9 +91,10 @@
     {
       "anchor_id": "carrum-health-added",
       "category": "carrum_health",
+      "canonical_category": "coverage",
       "materiality": "medium",
-      "old_value": "absent from old booklet",
-      "new_value": "Carrum Health added",
+      "old_value": null,
+      "new_value": "Carrum Health",
       "affected_population": "team member only",
       "old_pages": [],
       "new_pages": [3, 13],
@@ -97,9 +104,10 @@
     {
       "anchor_id": "oshi-health-added",
       "category": "oshi_health",
+      "canonical_category": "coverage",
       "materiality": "medium",
-      "old_value": "absent from old booklet",
-      "new_value": "Oshi Health added",
+      "old_value": null,
+      "new_value": "Oshi Health",
       "affected_population": "team member only",
       "old_pages": [],
       "new_pages": [3, 14],
@@ -109,6 +117,7 @@
     {
       "anchor_id": "vytlone-network-rename",
       "category": "pharmacy_network",
+      "canonical_category": "coverage",
       "materiality": "low",
       "old_value": "MaxorPlus",
       "new_value": "VytlOne, with stated network continuity",
@@ -120,8 +129,9 @@
     {
       "anchor_id": "no-cost-maintenance-medication",
       "category": "prescription_medication",
+      "canonical_category": "coverage",
       "materiality": "medium",
-      "old_value": "no document-wide no-cost maintenance medication statement",
+      "old_value": null,
       "new_value": "maintenance medication provided at no cost under all plans",
       "affected_population": "team member only",
       "old_pages": [],
@@ -132,6 +142,7 @@
     {
       "anchor_id": "medical-deductible-footnote-number",
       "category": "medical_deductible_footnote",
+      "canonical_category": "coverage",
       "materiality": "low",
       "old_value": "medical deductible footnote numbers with embedded/non-embedded meanings",
       "new_value": "updated medical deductible footnote numbers with the same embedded/non-embedded meanings",
