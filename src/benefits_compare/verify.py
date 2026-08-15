@@ -81,12 +81,14 @@ _UNIT_ALIASES = {
     "years": "years",
 }
 _PLAN_PATTERN = re.compile(
-    r"\b(?:ppo|hdhp|hsa|hra|fsa)(?:\s+\d+(?:,\d{3})*(?:\.\d+)?)?\b",
+    r"\b(?:ppo|hdhp|hsa|hra|fsa)(?:\s+\d+(?:,\d{3})*(?:\.\d+)?)?\b"
+    r"|\b(?:plan|tier|level)\s*[:=]?\s*[a-z][a-z0-9-]*(?:\s+\d+(?:,\d{3})*(?:\.\d+)?)?\b",
     re.IGNORECASE,
 )
 _NETWORK_PATTERN = re.compile(r"\b(?:out[- ]of[- ]network|in[- ]network)\b", re.IGNORECASE)
 _POPULATION_PATTERN = re.compile(
-    r"\b(?:employee\s+only|spouse\s+only|employee|spouse|family|dependents?|full[- ]time|part[- ]time)\b",
+    r"\b(?:employees?\s+only|team\s+members?\s+only|spouses?\s+only|"
+    r"employees?|team\s+members?|spouses?|family|dependents?|full[- ]time|part[- ]time)\b",
     re.IGNORECASE,
 )
 _DEDUCTIBLE_PATTERN = re.compile(r"\b(?:before|after)\s+deductible\b", re.IGNORECASE)
@@ -129,6 +131,10 @@ def verify_findings(
     alignments = align_inventories(old, new)
     deterministic_candidates = tuple(detect_changes(old, new, alignments))
     findings = tuple(sorted(batch.findings, key=lambda item: item.finding_id))
+    candidate_bindings, ambiguous_candidate_findings = _candidate_bindings(
+        findings,
+        deterministic_candidates,
+    )
 
     issues: list[VerificationIssue] = _coverage_issues(
         old,
@@ -152,7 +158,13 @@ def verify_findings(
         if not finding_issues:
             accepted.append(finding)
 
-    issues.extend(_candidate_coverage_issues(deterministic_candidates, findings))
+    issues.extend(
+        _candidate_coverage_issues(
+            deterministic_candidates,
+            candidate_bindings,
+            ambiguous_candidate_findings,
+        )
+    )
     coverage = _coverage_ledger(
         old,
         new,
@@ -160,6 +172,7 @@ def verify_findings(
         deterministic_candidates,
         findings,
         alignments,
+        candidate_bindings,
     )
     hard_failure = any(issue.severity in _HARD_MATERIALITIES for issue in issues)
     complete = not hard_failure and batch.complete and not coverage.failed_packet_ids
@@ -270,7 +283,40 @@ def _verify_side_support(
         for evidence_id in evidence_ids
         for fact in facts.get(evidence_id, ())
     )
-    if not _value_supported(value, evidence_items, linked_facts):
+    cited_table_evidence_ids = {
+        item.evidence_id for item in evidence_items if item.table_context is not None
+    }
+    linked_table_evidence_ids = {
+        fact_evidence_id
+        for fact in linked_facts
+        for fact_evidence_id in fact.evidence_ids
+        if fact_evidence_id in evidence
+        and evidence[fact_evidence_id].table_context is not None
+    }
+    if linked_table_evidence_ids and not cited_table_evidence_ids.intersection(
+        linked_table_evidence_ids
+    ):
+        return [
+            _issue(
+                f"unsupported_{side}_value",
+                finding,
+                f"{side} evidence cites a shared footnote without the row or cell evidence supporting {value!r}",
+            )
+        ]
+    table_bound_facts = tuple(
+        fact
+        for fact in linked_facts
+        if cited_table_evidence_ids.intersection(
+            {
+                fact_evidence_id
+                for fact_evidence_id in fact.evidence_ids
+                if fact_evidence_id in evidence
+                and evidence[fact_evidence_id].table_context is not None
+            }
+        )
+    )
+    support_facts = table_bound_facts if linked_table_evidence_ids else linked_facts
+    if not _value_supported(value, evidence_items, support_facts):
         return [
             _issue(
                 f"unsupported_{side}_value",
@@ -351,8 +397,8 @@ def _table_context_issue(
                 continue
             if (
                 dimension == "plan"
-                and label_values == {"ppo"}
                 and expected_values.issubset(fact_values)
+                and _generic_plan_label_matches(label_values, expected_values)
             ):
                 continue
             if not label_values and expected_values.issubset(fact_values):
@@ -365,6 +411,18 @@ def _table_context_issue(
     return None
 
 
+def _generic_plan_label_matches(
+    label_values: set[str],
+    expected_values: set[str],
+) -> bool:
+    if not label_values:
+        return False
+    return all(
+        any(expected == label or expected.startswith(f"{label}-") for label in label_values)
+        for expected in expected_values
+    )
+
+
 def _coverage_ledger(
     old: DocumentInventory,
     new: DocumentInventory,
@@ -372,6 +430,7 @@ def _coverage_ledger(
     deterministic_candidates: tuple[CandidateFinding, ...],
     findings: tuple[AssessedFinding, ...],
     alignments: Iterable[SectionAlignment],
+    candidate_bindings: dict[str, str],
 ) -> CoverageLedger:
     alignment_values = tuple(alignments)
     aligned_section_ids = sorted(
@@ -382,16 +441,7 @@ def _coverage_ledger(
         if section_id is not None
     )
     candidate_ids = sorted(candidate.finding_id for candidate in deterministic_candidates)
-    assessed_candidate_ids = sorted(
-        {
-            candidate.finding_id
-            for candidate in deterministic_candidates
-            if any(
-                _candidate_assessment_matches(finding, candidate)
-                for finding in findings
-            )
-        }
-    )
+    assessed_candidate_ids = sorted(set(candidate_bindings.values()))
     packet_ids = tuple(sorted(packet.packet_id for packet in batch.packets))
     failed_packet_ids = tuple(
         sorted(packet.packet_id for packet in batch.packets if not packet.complete)
@@ -429,23 +479,34 @@ def _coverage_ledger(
 
 def _candidate_coverage_issues(
     deterministic_candidates: tuple[CandidateFinding, ...],
-    findings: tuple[AssessedFinding, ...],
+    candidate_bindings: dict[str, str],
+    ambiguous_candidate_findings: tuple[str, ...],
 ) -> list[VerificationIssue]:
     missing_ids = tuple(
         candidate.finding_id
         for candidate in deterministic_candidates
-        if not any(_candidate_assessment_matches(finding, candidate) for finding in findings)
+        if candidate.finding_id not in candidate_bindings.values()
     )
-    if not missing_ids:
-        return []
-    return [
-        VerificationIssue(
-            code="missing_candidate_coverage",
-            finding_id=None,
-            severity=Materiality.CRITICAL,
-            message=f"deterministic candidates lack assessment coverage: {', '.join(missing_ids)}",
+    issues: list[VerificationIssue] = []
+    if missing_ids:
+        issues.append(
+            VerificationIssue(
+                code="missing_candidate_coverage",
+                finding_id=None,
+                severity=Materiality.CRITICAL,
+                message=f"deterministic candidates lack assessment coverage: {', '.join(missing_ids)}",
+            )
         )
-    ]
+    for finding_id in ambiguous_candidate_findings:
+        issues.append(
+            VerificationIssue(
+                code="ambiguous_candidate_coverage",
+                finding_id=finding_id,
+                severity=Materiality.CRITICAL,
+                message="assessment finding binds to zero or multiple deterministic candidates",
+            )
+        )
+    return issues
 
 
 def _coverage_issues(
@@ -643,6 +704,34 @@ def _matches_absence_candidate(
     )
 
 
+def _candidate_bindings(
+    findings: tuple[AssessedFinding, ...],
+    candidates: tuple[CandidateFinding, ...],
+) -> tuple[dict[str, str], tuple[str, ...]]:
+    bindings: dict[str, str] = {}
+    used_candidate_ids: set[str] = set()
+    ambiguous_findings: list[str] = []
+    for finding in findings:
+        strict_matches = tuple(
+            candidate
+            for candidate in candidates
+            if _candidate_assessment_matches(finding, candidate)
+        )
+        matches = strict_matches or tuple(
+            candidate
+            for candidate in candidates
+            if _candidate_structurally_matches(finding, candidate)
+        )
+        if len(matches) != 1 or matches[0].finding_id in used_candidate_ids:
+            if matches:
+                ambiguous_findings.append(finding.finding_id)
+            continue
+        candidate_id = matches[0].finding_id
+        bindings[finding.finding_id] = candidate_id
+        used_candidate_ids.add(candidate_id)
+    return bindings, tuple(ambiguous_findings)
+
+
 def _candidate_assessment_matches(
     finding: AssessedFinding,
     candidate: CandidateFinding,
@@ -653,9 +742,37 @@ def _candidate_assessment_matches(
         finding.benefit_category == candidate.benefit_category
         and finding.change_type is candidate.change_type
         and _population_compatible(finding.affected_population, candidate.affected_population)
-        and tuple(sorted(finding.old_evidence_ids)) == tuple(sorted(candidate.old_evidence_ids))
-        and tuple(sorted(finding.new_evidence_ids)) == tuple(sorted(candidate.new_evidence_ids))
+        and _claim_values_equal(finding.old_value, candidate.old_value)
+        and _claim_values_equal(finding.new_value, candidate.new_value)
+        and _evidence_side_overlaps(finding.old_evidence_ids, candidate.old_evidence_ids)
+        and _evidence_side_overlaps(finding.new_evidence_ids, candidate.new_evidence_ids)
     )
+
+
+def _candidate_structurally_matches(
+    finding: AssessedFinding,
+    candidate: CandidateFinding,
+) -> bool:
+    if candidate.change_type in {ChangeType.ADDED, ChangeType.REMOVED}:
+        return False
+    return (
+        finding.benefit_category == candidate.benefit_category
+        and finding.change_type is candidate.change_type
+        and _population_compatible(finding.affected_population, candidate.affected_population)
+        and _evidence_side_overlaps(finding.old_evidence_ids, candidate.old_evidence_ids)
+        and _evidence_side_overlaps(finding.new_evidence_ids, candidate.new_evidence_ids)
+    )
+
+
+def _evidence_side_overlaps(
+    finding_evidence_ids: tuple[str, ...],
+    candidate_evidence_ids: tuple[str, ...],
+) -> bool:
+    finding_ids = set(finding_evidence_ids)
+    candidate_ids = set(candidate_evidence_ids)
+    if not finding_ids or not candidate_ids:
+        return not finding_ids and not candidate_ids
+    return bool(finding_ids.intersection(candidate_ids))
 
 
 def _claim_values_equal(left: str | None, right: str | None) -> bool:
@@ -711,15 +828,38 @@ def _dimension_values(value: str) -> dict[str, set[str]]:
     dimensions: dict[str, set[str]] = {}
     for dimension, pattern in _DIMENSION_PATTERNS:
         matches = {
-            _normalized_text(match.group(0)).replace("-", " ")
+            _normalize_dimension_value(dimension, match.group(0))
             for match in pattern.finditer(normalized)
         }
         if matches:
-            dimensions[dimension] = {item.replace(" ", "-") for item in matches}
+            dimensions[dimension] = matches
     salary = _salary_signature(normalized)
     if salary is not None:
         dimensions["salary"] = {f"{salary[0]} {salary[1]}"}
     return dimensions
+
+
+def _normalize_dimension_value(dimension: str, value: str) -> str:
+    normalized = _normalized_text(value).replace("-", " ")
+    if dimension == "plan":
+        normalized = re.sub(r"^(?:plan|tier|level)\s*[:=]?\s*", "", normalized)
+    if dimension == "population":
+        if normalized in {
+            "employee",
+            "employees",
+            "employee only",
+            "employees only",
+            "team member",
+            "team members",
+            "team member only",
+            "team members only",
+        }:
+            return "employee-only"
+        if normalized in {"spouse", "spouses", "spouse only", "spouses only"}:
+            return "spouse-only"
+        if normalized in {"dependent", "dependents"}:
+            return "dependents"
+    return normalized.replace(" ", "-")
 
 
 def _qualifiers_compatible(
