@@ -126,6 +126,130 @@ def test_run_json_contains_safe_audit_metadata_without_credentials(tmp_path: Pat
     assert "raw model response" not in text
 
 
+def test_json_sanitizes_secret_key_forms_and_nested_model_messages(
+    tmp_path: Path,
+) -> None:
+    result = material_result()
+    packet = result.assessment.packets[0].model_copy(
+        update={
+            "warnings": (
+                "accessToken=camel-secret",
+                "refreshToken=refresh-secret",
+                "api_token=api-secret",
+                "bearer_token=Bearer bearer-secret",
+                "authorization=auth-secret",
+                "cookie=cookie-secret",
+                "clientCredentials=credential-secret",
+                "prompt=prompt-secret",
+                "raw_output=raw-output-secret",
+                "response=response-secret",
+            ),
+            "stats": {
+                "outer": {
+                    "accessToken": "nested-access-secret",
+                    "raw_output": "nested-raw-secret",
+                    "raw_value": "$500",
+                    "items": [{"bearerToken": "nested-bearer-secret"}],
+                }
+            },
+        }
+    )
+    assessment = result.assessment.model_copy(update={"packets": (packet,)})
+    stage = result.stages[0].model_copy(
+        update={
+            "warnings": ("stage accessToken=stage-secret",),
+            "error_code": "failure raw_response=stage-raw-secret",
+        }
+    )
+    issue = VerificationIssue(
+        code="model_warning",
+        finding_id="low",
+        severity=Materiality.LOW,
+        message="warning token=issue-token-secret; credential=issue-credential-secret",
+    )
+    finding_with_prompt = result.verification.findings[0].model_copy(
+        update={"broker_impact": "prompt=full-model-prompt-secret"}
+    )
+    result = result.model_copy(
+        update={
+            "assessment": assessment,
+            "stages": (stage,),
+            "verification": result.verification.model_copy(
+                update={
+                    "findings": (finding_with_prompt, *result.verification.findings[1:]),
+                    "issues": (*result.verification.issues, issue),
+                }
+            ),
+            "metadata": {
+                **result.metadata,
+                "nested": {
+                    "refreshToken": "metadata-refresh-secret",
+                    "cookie": "metadata-cookie-secret",
+                    "raw_value": "$500",
+                },
+            },
+        }
+    )
+
+    paths = write_artifacts(result, tmp_path)
+    json_text = "\n".join(path.read_text() for path in Path(paths.evidence).glob("*.json"))
+    json_text += Path(paths.findings).read_text() + Path(paths.run).read_text()
+
+    for secret in (
+        "camel-secret",
+        "refresh-secret",
+        "api-secret",
+        "bearer-secret",
+        "auth-secret",
+        "cookie-secret",
+        "credential-secret",
+        "prompt-secret",
+        "raw-output-secret",
+        "response-secret",
+        "nested-access-secret",
+        "nested-raw-secret",
+        "nested-bearer-secret",
+        "stage-secret",
+        "stage-raw-secret",
+        "issue-token-secret",
+        "issue-credential-secret",
+        "full-model-prompt-secret",
+        "metadata-refresh-secret",
+        "metadata-cookie-secret",
+    ):
+        assert secret not in json_text
+    assert "$500" in json_text
+
+
+def test_markdown_escapes_links_html_backticks_and_headings_in_evidence(
+    tmp_path: Path,
+) -> None:
+    result = material_result()
+    unsafe_excerpt = "[phish](https://evil.example) <script>alert('x')</script> `code` # heading\n$600"
+    evidence = result.new_inventory.evidence[0].model_copy(update={"excerpt": unsafe_excerpt})
+    new_inventory = result.new_inventory.model_copy(update={"evidence": (evidence,)})
+    finding = result.verification.findings[0].model_copy(
+        update={"broker_impact": "[impact](https://evil.example) <b>bad</b> `impact` # heading"}
+    )
+    result = result.model_copy(
+        update={
+            "new_inventory": new_inventory,
+            "verification": result.verification.model_copy(update={"findings": (finding,)}),
+        }
+    )
+
+    markdown = Path(write_artifacts(result, tmp_path).broker_review).read_text()
+
+    assert "[phish](" not in markdown
+    assert "[impact](" not in markdown
+    assert "<script" not in markdown
+    assert "<b>" not in markdown
+    assert "`" not in markdown
+    assert "\n# heading" not in markdown
+    assert "phish" in markdown
+    assert "> Internal broker review only. Confirm every finding before external reuse." in markdown
+
+
 def test_evidence_artifacts_cover_pages_tables_alignments_and_absence_searches(
     tmp_path: Path,
 ) -> None:
