@@ -18,7 +18,6 @@ from benefits_compare.contracts import (
     EvidenceRef,
     EvidenceStatus,
     Materiality,
-    PageArtifact,
     SectionAlignment,
     VerificationIssue,
     VerificationResult,
@@ -521,17 +520,28 @@ def _coverage_issues(
     alignment_values = tuple(alignments)
     issues: list[VerificationIssue] = []
     for inventory in (old, new):
-        if (
-            not inventory.document.complete
-            or inventory.document.warnings
-            or inventory.warnings
-        ):
+        document_warning_requires_coverage = _warning_requires_coverage(
+            inventory.document.warnings
+        )
+        if not inventory.document.complete or inventory.warnings or document_warning_requires_coverage:
             issues.append(
                 VerificationIssue(
                     code="incomplete_inventory",
                     finding_id=None,
                     severity=Materiality.CRITICAL,
                     message=f"{inventory.document.source_filename} inventory is incomplete or carries warnings",
+                )
+            )
+        elif inventory.document.warnings:
+            issues.append(
+                VerificationIssue(
+                    code="document_warning",
+                    finding_id=None,
+                    severity=Materiality.LOW,
+                    message=(
+                        f"{inventory.document.source_filename} document warning: "
+                        f"{', '.join(inventory.document.warnings)}"
+                    ),
                 )
             )
         if (
@@ -550,7 +560,8 @@ def _coverage_issues(
                 )
             )
         for page in inventory.document.pages:
-            if page.extraction_status.value == "image_only":
+            page_status = page.extraction_status.value
+            if page_status == "image_only":
                 issues.append(
                     VerificationIssue(
                         code="image_only_page",
@@ -562,7 +573,7 @@ def _coverage_issues(
                         ),
                     )
                 )
-            elif page.extraction_status.value == "empty":
+            elif page_status == "empty":
                 issues.append(
                     VerificationIssue(
                         code="empty_page",
@@ -574,8 +585,20 @@ def _coverage_issues(
                         ),
                     )
                 )
-            if page.warnings and page.extraction_status.value not in {"image_only", "empty"}:
-                required = _page_warning_requires_coverage(page)
+            elif page_status == "partial":
+                issues.append(
+                    VerificationIssue(
+                        code="partial_page",
+                        finding_id=None,
+                        severity=Materiality.CRITICAL,
+                        message=(
+                            f"{inventory.document.source_filename} page {page.pdf_page} is partially extracted"
+                            + (f": {', '.join(page.warnings)}" if page.warnings else "")
+                        ),
+                    )
+                )
+            elif page.warnings:
+                required = _warning_requires_coverage(page.warnings)
                 issues.append(
                     VerificationIssue(
                         code="page_extraction_warning" if required else "page_warning",
@@ -680,17 +703,20 @@ def _alignment_has_benefit(
     return False
 
 
-def _page_warning_requires_coverage(page: PageArtifact) -> bool:
-    warning_text = " ".join(page.warnings).lower()
+def _warning_requires_coverage(warnings: tuple[str, ...]) -> bool:
+    warning_text = " ".join(warnings).lower()
     return any(
         marker in warning_text
         for marker in (
-            "empty",
+            "empty page",
+            "empty extraction",
             "unreadable",
             "image-only",
             "image only",
             "extraction failed",
             "extraction error",
+            "missing extraction",
+            "partial extraction",
             "no text",
             "no extractable",
             "not extractable",
