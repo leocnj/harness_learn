@@ -52,11 +52,18 @@ def baseline_materiality(candidate: CandidateFinding) -> Materiality:
         ChangeType.QUALIFIER_CHANGED,
     }:
         delta = _relative_delta(candidate.old_value, candidate.new_value)
-        if (
-            delta >= 0.10
-            or _absolute_delta(candidate.old_value, candidate.new_value) >= 100
-            or _broad_population(candidate.affected_population)
-        ):
+        absolute_delta = _absolute_delta(candidate.old_value, candidate.new_value)
+        direction = _direction(candidate.old_value, candidate.new_value)
+        category = _benefit_context(candidate.benefit_category)
+        adverse_direction = (
+            category == "employee_cost" and direction > 0
+        ) or (category == "employer_funding" and direction < 0)
+        meaningful_change = delta >= 0.10 or absolute_delta >= 100
+        if adverse_direction and meaningful_change:
+            result = Materiality.HIGH
+        elif (
+            adverse_direction and _broad_population(candidate.affected_population)
+        ) or meaningful_change or _broad_population(candidate.affected_population):
             result = Materiality.MEDIUM
 
     if result is Materiality.LOW and candidate.change_type in {ChangeType.ADDED, ChangeType.REMOVED}:
@@ -87,6 +94,34 @@ def _absolute_delta(old_value: str | None, new_value: str | None) -> float:
     if not old_numbers or not new_numbers:
         return 0.0
     return abs(sum(new_numbers) - sum(old_numbers))
+
+
+def _direction(old_value: str | None, new_value: str | None) -> int:
+    old_numbers = _numbers(old_value)
+    new_numbers = _numbers(new_value)
+    if not old_numbers or not new_numbers:
+        return 0
+    old_total = sum(old_numbers)
+    new_total = sum(new_numbers)
+    if new_total > old_total:
+        return 1
+    if new_total < old_total:
+        return -1
+    return 0
+
+
+def _benefit_context(value: str) -> str:
+    normalized = value.lower().replace("-", "_").replace(" ", "_")
+    if normalized in {"employee_cost", "employee_costs", "cost", "costs"}:
+        return "employee_cost"
+    if normalized in {
+        "employer_funding",
+        "employer_fundings",
+        "funding",
+        "fundings",
+    }:
+        return "employer_funding"
+    return normalized
 
 
 def _numbers(value: str | None) -> list[float]:
