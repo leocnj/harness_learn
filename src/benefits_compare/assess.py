@@ -30,6 +30,7 @@ RESOURCE_DIR = Path(__file__).with_name("resources")
 ASSESS_PROMPT = (RESOURCE_DIR / "assess.md").read_text(encoding="utf-8")
 REPAIR_PROMPT = (RESOURCE_DIR / "repair.md").read_text(encoding="utf-8")
 _FOOTNOTE_PATTERN = re.compile(r"^\s*(\d+)[.)]?\s+")
+_REPAIR_TRUNCATION_MARKER = "[RAW_RESPONSE_TRUNCATED_TO_PACKET_LIMIT]"
 
 
 class AssessmentRunner(Protocol):
@@ -222,8 +223,13 @@ def _pack_units(
 def assess_packets(
     packets: Sequence[AssessmentPacket],
     runner: AssessmentRunner,
+    *,
+    max_serialized_chars: int = DEFAULT_MAX_SERIALIZED_CHARS,
 ) -> AssessmentBatch:
     """Assess packets, repairing one malformed inner schema at most once."""
+
+    if max_serialized_chars <= 0:
+        raise ValueError("max_serialized_chars must be positive")
 
     packet_results: list[PacketResult] = []
     deterministic_by_id = {
@@ -236,7 +242,7 @@ def assess_packets(
         result = initial
         model_packet_id = packet.packet_id
         if _needs_schema_repair(initial):
-            repair_packet = _repair_packet(packet, initial)
+            repair_packet = _repair_packet(packet, initial, max_serialized_chars)
             repaired = runner.run(repair_packet)
             model_packet_id = packet.packet_id
             result = _normalize_packet_result(
@@ -247,7 +253,7 @@ def assess_packets(
             result = result.model_copy(
                 update={
                     "stats": {
-                        **result.stats,
+                        **_sanitize_final_stats(result.stats),
                         "repair_attempted": True,
                         "repair_initial_error_code": initial.error_code,
                         "repair_initial_session_id": initial.session_id,
@@ -575,14 +581,28 @@ def _facts_for_evidence(
     evidence: Sequence[EvidenceRef],
 ) -> tuple[tuple[BenefitFact, ...], tuple[BenefitFact, ...]]:
     evidence_ids = {item.evidence_id for item in evidence}
-    old = _bounded_facts(
-        (fact for fact in data.old_facts if evidence_ids.intersection(fact.evidence_ids)),
-        evidence_ids,
-    )
-    new = _bounded_facts(
-        (fact for fact in data.new_facts if evidence_ids.intersection(fact.evidence_ids)),
-        evidence_ids,
-    )
+    packet_row_evidence_ids = {
+        item.evidence_id for item in evidence if item.table_context is not None
+    }
+    alignment_row_evidence_ids = {
+        item.evidence_id for item in data.evidence if item.table_context is not None
+    }
+
+    def facts_for_side(facts: Sequence[BenefitFact]) -> tuple[BenefitFact, ...]:
+        selected: list[BenefitFact] = []
+        for fact in facts:
+            fact_evidence_ids = set(fact.evidence_ids)
+            row_evidence_ids = fact_evidence_ids.intersection(alignment_row_evidence_ids)
+            if row_evidence_ids:
+                if not row_evidence_ids.intersection(packet_row_evidence_ids):
+                    continue
+            elif fact_evidence_ids and not fact_evidence_ids.intersection(evidence_ids):
+                continue
+            selected.append(fact)
+        return _bounded_facts(selected, evidence_ids)
+
+    old = facts_for_side(data.old_facts)
+    new = facts_for_side(data.new_facts)
     if not old and not new and not evidence_ids:
         return _bounded_facts(data.old_facts, evidence_ids), _bounded_facts(
             data.new_facts, evidence_ids
@@ -813,7 +833,14 @@ def _needs_schema_repair(result: PacketResult) -> bool:
     return not result.complete and result.error_code == "malformed_inner_schema"
 
 
-def _repair_packet(packet: AssessmentPacket, result: PacketResult) -> AssessmentPacket:
+def _repair_packet(
+    packet: AssessmentPacket,
+    result: PacketResult,
+    max_serialized_chars: int = DEFAULT_MAX_SERIALIZED_CHARS,
+) -> AssessmentPacket:
+    if max_serialized_chars <= 0:
+        raise ValueError("max_serialized_chars must be positive")
+
     validation_errors = result.stats.get(
         "validation_errors", result.error_code or "unknown schema error"
     )
@@ -824,12 +851,83 @@ def _repair_packet(packet: AssessmentPacket, result: PacketResult) -> Assessment
         validation_errors = _json(validation_errors)
     if not isinstance(original_response, str):
         original_response = _json(original_response)
-    repair_rubric = (
-        f"{REPAIR_PROMPT.strip()}\n\n"
-        f"Validation errors:\n{validation_errors}\n\n"
-        f"Original response:\n{original_response}"
+
+    rubric_prefix = f"{REPAIR_PROMPT.strip()}\n\nValidation errors:\n"
+    response_prefix = "\n\nOriginal response:\n"
+
+    def packet_for(rubric: str) -> AssessmentPacket:
+        return packet.model_copy(update={"rubric": rubric})
+
+    def fits(rubric: str) -> bool:
+        return len(packet_for(rubric).model_dump_json()) <= max_serialized_chars
+
+    full_rubric = f"{rubric_prefix}{validation_errors}{response_prefix}{original_response}"
+    if fits(full_rubric):
+        return packet_for(full_rubric)
+
+    marker_rubric = (
+        f"{rubric_prefix}{validation_errors}{response_prefix}{_REPAIR_TRUNCATION_MARKER}"
     )
-    return packet.model_copy(update={"rubric": repair_rubric})
+    if fits(marker_rubric):
+        low = 0
+        high = len(original_response)
+        while low < high:
+            middle = (low + high + 1) // 2
+            candidate = (
+                f"{rubric_prefix}{validation_errors}{response_prefix}"
+                f"{original_response[:middle]}{_REPAIR_TRUNCATION_MARKER}"
+            )
+            if fits(candidate):
+                low = middle
+            else:
+                high = middle - 1
+        bounded_rubric = (
+            f"{rubric_prefix}{validation_errors}{response_prefix}"
+            f"{original_response[:low]}{_REPAIR_TRUNCATION_MARKER}"
+        )
+        return packet_for(bounded_rubric)
+
+    # The source packet is already bounded, so progressively shortening the
+    # diagnostic context leaves room for a repair instruction and marker.
+    low = 0
+    high = len(validation_errors)
+    while low < high:
+        middle = (low + high + 1) // 2
+        candidate = (
+            f"{rubric_prefix}{validation_errors[:middle]}{response_prefix}"
+            f"{_REPAIR_TRUNCATION_MARKER}"
+        )
+        if fits(candidate):
+            low = middle
+        else:
+            high = middle - 1
+    compact_rubric = (
+        f"{rubric_prefix}{validation_errors[:low]}{response_prefix}"
+        f"{_REPAIR_TRUNCATION_MARKER}"
+    )
+    if fits(compact_rubric):
+        return packet_for(compact_rubric)
+
+    minimal_rubric = f"Validation errors:\n{validation_errors[:low]}\n{_REPAIR_TRUNCATION_MARKER}"
+    if fits(minimal_rubric):
+        return packet_for(minimal_rubric)
+    raise ValueError(
+        f"unable to fit schema-repair packet within {max_serialized_chars} serialized characters"
+    )
+
+
+def _sanitize_final_stats(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _sanitize_final_stats(item)
+            for key, item in value.items()
+            if key not in {"raw_response", "response"}
+        }
+    if isinstance(value, list):
+        return [_sanitize_final_stats(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_sanitize_final_stats(item) for item in value)
+    return value
 
 
 def _normalize_packet_result(
