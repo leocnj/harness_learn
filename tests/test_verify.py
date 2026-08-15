@@ -989,6 +989,101 @@ def test_empty_page_warning_forces_incomplete_coverage() -> None:
     )
 
 
+def test_partial_page_extraction_forces_incomplete_coverage() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    old = with_page_warning(
+        old,
+        "partial extraction",
+        extraction_status=ExtractionStatus.PARTIAL,
+    )
+    finding = assessed_finding(
+        finding_id="finding-partial-page",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.complete is False
+    assert any(
+        issue.code == "partial_page" and issue.severity is Materiality.CRITICAL
+        for issue in result.issues
+    )
+
+
+def test_text_page_empty_table_cell_warning_is_nonblocking() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    old = with_page_warning(old, "empty table cell")
+    finding = assessed_finding(
+        finding_id="finding-empty-cell-warning",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.complete is True
+    assert any(
+        issue.code == "page_warning" and issue.severity is Materiality.LOW
+        for issue in result.issues
+    )
+
+
+def test_complete_artifact_benign_warning_is_nonblocking() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    old = old.model_copy(
+        update={
+            "document": old.document.model_copy(update={"warnings": ("metadata note",)}),
+        }
+    )
+    finding = assessed_finding(
+        finding_id="finding-document-warning",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.complete is True
+    assert any(
+        issue.code == "document_warning" and issue.severity is Materiality.LOW
+        for issue in result.issues
+    )
+    assert not any(issue.code == "incomplete_inventory" for issue in result.issues)
+
+
+def test_incomplete_artifact_warning_remains_critical() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    old = old.model_copy(
+        update={
+            "document": old.document.model_copy(
+                update={"complete": False, "warnings": ("extraction failed",)}
+            ),
+        }
+    )
+    finding = assessed_finding(
+        finding_id="finding-incomplete-artifact",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.complete is False
+    assert any(
+        issue.code == "incomplete_inventory" and issue.severity is Materiality.CRITICAL
+        for issue in result.issues
+    )
+
+
 def batch_for(
     finding: AssessedFinding,
     *,
