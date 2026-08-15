@@ -75,6 +75,20 @@ def test_non_pdf_signature_is_rejected(tmp_path: Path) -> None:
     assert "valid PDF signature" in " ".join(result.blocking_reasons)
 
 
+def test_malformed_signed_pdf_is_rejected_cleanly(tmp_path: Path) -> None:
+    old = tmp_path / "old.pdf"
+    new = tmp_path / "new.pdf"
+    old.write_bytes(b"%PDF-1.7\nthis is not a real pdf body")
+    write_text_pdf(new, "public plan summary")
+
+    result = inspect_inputs(old, new, DataClassification.PUBLIC)
+
+    assert result.approved is False
+    assert "old input must be a readable PDF" in result.blocking_reasons
+    joined_reasons = " ".join(result.blocking_reasons)
+    assert "this is not a real pdf body" not in joined_reasons
+
+
 @pytest.mark.parametrize(
     "text",
     [

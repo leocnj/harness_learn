@@ -74,7 +74,11 @@ def _sha256_file(path: Path) -> str:
 def _scan_high_risk_content(paths: dict[str, Path]) -> list[str]:
     reasons: list[str] = []
     for side, path in paths.items():
-        text = _extract_text(path)
+        try:
+            text = _extract_text(path)
+        except Exception:
+            reasons.append(f"{side} input must be a readable PDF")
+            continue
         if SSN_PATTERN.search(text):
             reasons.append(f"{side} input contains labeled SSN data")
         if PATIENT_PATTERN.search(text) and DOB_PATTERN.search(text):

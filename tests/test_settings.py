@@ -33,15 +33,37 @@ def test_settings_allow_bounded_runtime_overrides() -> None:
     assert settings.max_packet_attempts == 4
 
 
-def test_api_credentials_are_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
-    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
-    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT_ID", raising=False)
-    monkeypatch.setenv("GEMINI_API_KEY", "present-but-never-read")
+@pytest.mark.parametrize(
+    "env_name",
+    [
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_PROJECT_ID",
+    ],
+)
+def test_api_credentials_are_rejected(
+    monkeypatch: pytest.MonkeyPatch, env_name: str
+) -> None:
+    for name in (
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_PROJECT_ID",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(env_name, "present-but-never-read")
 
-    with pytest.raises(ConfigurationError, match="GEMINI_API_KEY"):
+    with pytest.raises(ConfigurationError, match=env_name):
         HarnessSettings.from_env()
+
+
+@pytest.mark.parametrize("raw_value", ["auto", "gemini-2.5-pro", "Gemini-3.5-Flash", ""])
+def test_model_override_must_pin_exact_flash(raw_value: str) -> None:
+    with pytest.raises(ConfigurationError, match="BENEFITS_COMPARE_MODEL"):
+        HarnessSettings.from_env({"BENEFITS_COMPARE_MODEL": raw_value})
 
 
 @pytest.mark.parametrize(
