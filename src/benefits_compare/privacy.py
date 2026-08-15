@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from pypdf import PdfReader
-from pypdf.errors import PdfReadError
+from pypdf.errors import PyPdfError
 
 from benefits_compare.contracts import DataClassification, InputApproval
 
@@ -77,7 +77,7 @@ def _scan_high_risk_content(paths: dict[str, Path]) -> list[str]:
     for side, path in paths.items():
         try:
             text = _extract_text(path)
-        except (OSError, PdfReadError, ValueError):
+        except (OSError, PyPdfError, ValueError):
             reasons.append(f"{side} input must be a readable PDF")
             continue
         if SSN_PATTERN.search(text):

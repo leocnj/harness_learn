@@ -3,8 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from pypdf.errors import ParseError
 from reportlab.pdfgen import canvas
 
+from benefits_compare import privacy
 from benefits_compare.contracts import DataClassification
 from benefits_compare.privacy import inspect_inputs
 
@@ -87,6 +89,26 @@ def test_malformed_signed_pdf_is_rejected_cleanly(tmp_path: Path) -> None:
     assert "old input must be a readable PDF" in result.blocking_reasons
     joined_reasons = " ".join(result.blocking_reasons)
     assert "this is not a real pdf body" not in joined_reasons
+
+
+def test_pypdf_parser_error_is_rejected_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, new = write_minimal_pdfs(tmp_path)
+
+    def raise_parser_error(_path: Path) -> str:
+        raise ParseError("parser detail must not escape")
+
+    monkeypatch.setattr(privacy, "_extract_text", raise_parser_error)
+
+    result = inspect_inputs(old, new, DataClassification.PUBLIC)
+
+    assert result.approved is False
+    assert result.blocking_reasons == (
+        "old input must be a readable PDF",
+        "new input must be a readable PDF",
+    )
+    assert "parser detail must not escape" not in " ".join(result.blocking_reasons)
 
 
 @pytest.mark.parametrize(
