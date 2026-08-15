@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+import pytest
+
+from benefits_compare.settings import ConfigurationError, HarnessSettings
+
+
+def test_settings_pin_subscription_flash() -> None:
+    settings = HarnessSettings.from_env({})
+
+    assert settings.gemini_executable == "gemini"
+    assert settings.gemini_model == "gemini-3.5-flash"
+    assert settings.allow_paid_overage is False
+    assert settings.packet_timeout_seconds == 180
+    assert settings.max_packet_attempts == 2
+    assert settings.alignment_threshold == 0.72
+    assert settings.ambiguity_margin == 0.08
+
+
+def test_settings_allow_bounded_runtime_overrides() -> None:
+    settings = HarnessSettings.from_env(
+        {
+            "BENEFITS_COMPARE_GEMINI_BIN": "/usr/local/bin/gemini",
+            "BENEFITS_COMPARE_MODEL": "gemini-3.5-flash",
+            "BENEFITS_COMPARE_TIMEOUT": "300",
+            "BENEFITS_COMPARE_ATTEMPTS": "4",
+        }
+    )
+
+    assert settings.gemini_executable == "/usr/local/bin/gemini"
+    assert settings.gemini_model == "gemini-3.5-flash"
+    assert settings.packet_timeout_seconds == 300
+    assert settings.max_packet_attempts == 4
+
+
+def test_api_credentials_are_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT_ID", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "present-but-never-read")
+
+    with pytest.raises(ConfigurationError, match="GEMINI_API_KEY"):
+        HarnessSettings.from_env()
+
+
+@pytest.mark.parametrize(
+    ("env_name", "raw_value"),
+    [
+        ("BENEFITS_COMPARE_TIMEOUT", "29"),
+        ("BENEFITS_COMPARE_TIMEOUT", "601"),
+        ("BENEFITS_COMPARE_ATTEMPTS", "0"),
+        ("BENEFITS_COMPARE_ATTEMPTS", "6"),
+    ],
+)
+def test_runtime_overrides_must_stay_within_bounds(env_name: str, raw_value: str) -> None:
+    with pytest.raises(ConfigurationError, match=env_name):
+        HarnessSettings.from_env({env_name: raw_value})
