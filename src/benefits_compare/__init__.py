@@ -40,7 +40,6 @@ __all__ = [
     "AssessedFinding",
     "AssessmentBatch",
     "AssessmentPacket",
-    "align_inventories",
     "BenefitFact",
     "BenefitSection",
     "CandidateFinding",
@@ -68,4 +67,5 @@ __all__ = [
     "TextBlock",
     "VerificationIssue",
     "VerificationResult",
+    "align_inventories",
 ]

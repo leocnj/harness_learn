@@ -3,7 +3,14 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 
-from benefits_compare.contracts import AlignmentStatus, BenefitFact, BenefitSection, DocumentInventory, SectionAlignment
+from benefits_compare.contracts import (
+    AlignmentStatus,
+    BenefitFact,
+    BenefitSection,
+    DocumentInventory,
+    SectionAlignment,
+)
+from benefits_compare.inventory import BENEFIT_TAXONOMY
 from benefits_compare.settings import HarnessSettings
 
 TOKEN_PATTERN = re.compile(r"[a-z0-9&+']+")
@@ -62,6 +69,10 @@ def align_inventories(old: DocumentInventory, new: DocumentInventory) -> list[Se
             continue
         candidates_by_old[pair["old_section"].section_id].append(pair)
         candidates_by_new[pair["new_section"].section_id].append(pair)
+    original_old_margin = {
+        section_id: _top_two_margin(candidates)
+        for section_id, candidates in candidates_by_old.items()
+    }
 
     remaining_old = {section.section_id for section in old.sections}
     remaining_new = {section.section_id for section in new.sections}
@@ -81,6 +92,7 @@ def align_inventories(old: DocumentInventory, new: DocumentInventory) -> list[Se
             remaining_new=remaining_new,
             candidates_by_old=candidates_by_old,
             candidates_by_new=candidates_by_new,
+            original_old_margin=original_old_margin,
         )
         status = AlignmentStatus.AMBIGUOUS if margin < SETTINGS.ambiguity_margin else AlignmentStatus.MATCHED
         alignments.append(
@@ -142,13 +154,13 @@ def _score_pair(
 ) -> dict[str, object]:
     heading = _token_similarity(_heading_tokens(old_section.heading), _heading_tokens(new_section.heading))
     category = 1.0 if old_section.category == new_section.category else 0.0
-    entities = _token_similarity(
+    entities = _entity_similarity(
         _entity_tokens(old_section.entity_names),
         _entity_tokens(new_section.entity_names),
     )
     labels = _token_similarity(
-        _label_tokens(old_section, old_facts[old_section.section_id]),
-        _label_tokens(new_section, new_facts[new_section.section_id]),
+        _fact_label_tokens(old_facts[old_section.section_id]),
+        _fact_label_tokens(new_facts[new_section.section_id]),
     )
     neighbors = _neighbor_consistency(
         old_index=old_positions[old_section.section_id],
@@ -187,6 +199,7 @@ def _ambiguity_margin(
     remaining_new: set[str],
     candidates_by_old: dict[str, list[dict[str, object]]],
     candidates_by_new: dict[str, list[dict[str, object]]],
+    original_old_margin: dict[str, float],
 ) -> float:
     selected_score = selected["score"]
     old_section_id = selected["old_section"].section_id
@@ -207,9 +220,14 @@ def _ambiguity_margin(
         if candidate_old in remaining_old:
             alternatives.append(candidate["score"])
 
-    if not alternatives:
+    live_margin = 1.0 if not alternatives else round(selected_score - max(alternatives), 6)
+    return round(min(live_margin, original_old_margin.get(old_section_id, 1.0)), 6)
+
+
+def _top_two_margin(candidates: list[dict[str, object]]) -> float:
+    if len(candidates) < 2:
         return 1.0
-    return round(selected_score - max(alternatives), 6)
+    return round(candidates[0]["score"] - candidates[1]["score"], 6)
 
 
 def _neighbor_consistency(*, old_index: int, new_index: int, old_count: int, new_count: int) -> float:
@@ -237,7 +255,10 @@ def _signals(pair: dict[str, object], *, margin: float) -> tuple[str, ...]:
 
 def _absence_search_terms(section: BenefitSection, facts: tuple[BenefitFact, ...]) -> tuple[str, ...]:
     terms: list[str] = []
-    for term in (section.heading, _normalize_phrase(section.heading), section.category):
+    _append_unique(terms, section.heading)
+    for term in _normalized_tokens_in_order(section.heading):
+        _append_unique(terms, term)
+    for term in BENEFIT_TAXONOMY.get(section.category, (section.category,)):
         _append_unique(terms, term)
     for entity in section.entity_names:
         _append_unique(terms, entity)
@@ -263,11 +284,17 @@ def _entity_tokens(entities: tuple[str, ...]) -> set[str]:
     return tokens
 
 
-def _label_tokens(section: BenefitSection, facts: tuple[BenefitFact, ...]) -> set[str]:
-    tokens = _normalize_tokens(section.heading)
+def _fact_label_tokens(facts: tuple[BenefitFact, ...]) -> set[str]:
+    tokens: set[str] = set()
     for fact in facts:
         tokens.update(_normalize_tokens(fact.label))
     return tokens
+
+
+def _entity_similarity(left: set[str], right: set[str]) -> float:
+    if not left or not right:
+        return 0.0
+    return _token_similarity(left, right)
 
 
 def _token_similarity(left: set[str], right: set[str]) -> float:
@@ -281,16 +308,18 @@ def _token_similarity(left: set[str], right: set[str]) -> float:
 
 
 def _normalize_tokens(value: str) -> set[str]:
-    tokens = set()
+    return set(_normalized_tokens_in_order(value))
+
+
+def _normalized_tokens_in_order(value: str) -> tuple[str, ...]:
+    tokens: list[str] = []
     for raw_token in TOKEN_PATTERN.findall(value.lower()):
         if raw_token in STOP_TOKENS:
             continue
-        tokens.add(TOKEN_SYNONYMS.get(raw_token, raw_token))
-    return tokens
-
-
-def _normalize_phrase(value: str) -> str:
-    return " ".join(value.lower().split())
+        normalized = TOKEN_SYNONYMS.get(raw_token, raw_token)
+        if normalized not in tokens:
+            tokens.append(normalized)
+    return tuple(tokens)
 
 
 def _append_unique(items: list[str], candidate: str) -> None:
