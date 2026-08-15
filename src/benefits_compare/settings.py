@@ -18,6 +18,7 @@ TIMEOUT_MIN_SECONDS = 30
 TIMEOUT_MAX_SECONDS = 600
 ATTEMPTS_MIN = 1
 ATTEMPTS_MAX = 5
+PINNED_GEMINI_MODEL = "gemini-3.5-flash"
 
 
 class ConfigurationError(ValueError):
@@ -27,7 +28,7 @@ class ConfigurationError(ValueError):
 @dataclass(frozen=True)
 class HarnessSettings:
     gemini_executable: str = "gemini"
-    gemini_model: str = "gemini-3.5-flash"
+    gemini_model: str = PINNED_GEMINI_MODEL
     minimum_gemini_version: Version = Version("0.46.0")
     allow_paid_overage: bool = False
     packet_timeout_seconds: int = 180
@@ -43,9 +44,14 @@ class HarnessSettings:
             raise ConfigurationError(
                 f"Prohibited Gemini authentication variables: {', '.join(blocked)}"
             )
+        gemini_model = values.get("BENEFITS_COMPARE_MODEL", PINNED_GEMINI_MODEL)
+        if gemini_model != PINNED_GEMINI_MODEL:
+            raise ConfigurationError(
+                f"BENEFITS_COMPARE_MODEL must be exactly {PINNED_GEMINI_MODEL}"
+            )
         return cls(
             gemini_executable=values.get("BENEFITS_COMPARE_GEMINI_BIN", "gemini"),
-            gemini_model=values.get("BENEFITS_COMPARE_MODEL", "gemini-3.5-flash"),
+            gemini_model=gemini_model,
             packet_timeout_seconds=_parse_bounded_int(
                 values, "BENEFITS_COMPARE_TIMEOUT", default=180, minimum=TIMEOUT_MIN_SECONDS, maximum=TIMEOUT_MAX_SECONDS
             ),
