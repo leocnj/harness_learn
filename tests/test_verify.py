@@ -116,7 +116,7 @@ def test_medium_support_failure_is_a_warning_but_finding_is_not_retained() -> No
 
     assert result.findings == ()
     assert result.issues[0].severity is Materiality.MEDIUM
-    assert result.complete is True
+    assert result.complete is False
 
 
 def test_negated_evidence_does_not_support_positive_claim() -> None:
@@ -771,6 +771,28 @@ def test_one_assessment_cannot_cover_two_distinct_candidates() -> None:
     assert any(issue.code == "missing_candidate_coverage" for issue in result.issues)
 
 
+def test_mismatched_values_do_not_bind_same_structure_candidate() -> None:
+    old, new = paired_inventory(
+        old_excerpt="covered",
+        new_excerpt="coverage expanded: covered",
+    )
+    finding = assessed_finding(
+        finding_id="finding-mismatched-text",
+        old_value="covered",
+        new_value="covered",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        change_type=ChangeType.TEXT_CHANGED,
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.complete is False
+    assert result.coverage.assessed_candidate_ids == ()
+    assert any(issue.code == "missing_candidate_coverage" for issue in result.issues)
+
+
 def test_subset_of_candidate_evidence_can_cover_one_candidate() -> None:
     old, new = paired_subset_evidence_inventory()
     finding = assessed_finding(
@@ -927,6 +949,46 @@ def test_empty_inventory_is_incomplete_without_inventory_coverage() -> None:
     assert any(issue.code == "missing_inventory_coverage" for issue in result.issues)
 
 
+def test_page_warning_is_reported_without_forcing_incomplete() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    old = with_page_warning(old, "minor layout warning")
+    finding = assessed_finding(
+        finding_id="finding-page-warning",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.complete is True
+    assert any(
+        issue.code == "page_warning" and issue.severity is Materiality.LOW
+        for issue in result.issues
+    )
+
+
+def test_empty_page_warning_forces_incomplete_coverage() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    old = with_page_warning(old, "empty page", extraction_status=ExtractionStatus.EMPTY)
+    finding = assessed_finding(
+        finding_id="finding-empty-page",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.complete is False
+    assert any(
+        issue.code == "empty_page" and issue.severity is Materiality.CRITICAL
+        for issue in result.issues
+    )
+
+
 def batch_for(
     finding: AssessedFinding,
     *,
@@ -1017,6 +1079,25 @@ def coverage_missing_inventory(inventory: DocumentInventory) -> DocumentInventor
             "sections": (),
             "facts": (),
             "evidence": (),
+        }
+    )
+
+
+def with_page_warning(
+    inventory: DocumentInventory,
+    warning: str,
+    *,
+    extraction_status: ExtractionStatus | None = None,
+) -> DocumentInventory:
+    page = inventory.document.pages[0].model_copy(
+        update={
+            "warnings": (warning,),
+            **({"extraction_status": extraction_status} if extraction_status is not None else {}),
+        }
+    )
+    return inventory.model_copy(
+        update={
+            "document": inventory.document.model_copy(update={"pages": (page,)}),
         }
     )
 

@@ -18,6 +18,7 @@ from benefits_compare.contracts import (
     EvidenceRef,
     EvidenceStatus,
     Materiality,
+    PageArtifact,
     SectionAlignment,
     VerificationIssue,
     VerificationResult,
@@ -555,7 +556,35 @@ def _coverage_issues(
                         code="image_only_page",
                         finding_id=None,
                         severity=Materiality.CRITICAL,
-                        message=f"{inventory.document.source_filename} page {page.pdf_page} is image-only",
+                        message=(
+                            f"{inventory.document.source_filename} page {page.pdf_page} is image-only"
+                            + (f": {', '.join(page.warnings)}" if page.warnings else "")
+                        ),
+                    )
+                )
+            elif page.extraction_status.value == "empty":
+                issues.append(
+                    VerificationIssue(
+                        code="empty_page",
+                        finding_id=None,
+                        severity=Materiality.CRITICAL,
+                        message=(
+                            f"{inventory.document.source_filename} page {page.pdf_page} is empty"
+                            + (f": {', '.join(page.warnings)}" if page.warnings else "")
+                        ),
+                    )
+                )
+            if page.warnings and page.extraction_status.value not in {"image_only", "empty"}:
+                required = _page_warning_requires_coverage(page)
+                issues.append(
+                    VerificationIssue(
+                        code="page_extraction_warning" if required else "page_warning",
+                        finding_id=None,
+                        severity=Materiality.CRITICAL if required else Materiality.LOW,
+                        message=(
+                            f"{inventory.document.source_filename} page {page.pdf_page} extraction warning: "
+                            f"{', '.join(page.warnings)}"
+                        ),
                     )
                 )
 
@@ -651,6 +680,24 @@ def _alignment_has_benefit(
     return False
 
 
+def _page_warning_requires_coverage(page: PageArtifact) -> bool:
+    warning_text = " ".join(page.warnings).lower()
+    return any(
+        marker in warning_text
+        for marker in (
+            "empty",
+            "unreadable",
+            "image-only",
+            "image only",
+            "extraction failed",
+            "extraction error",
+            "no text",
+            "no extractable",
+            "not extractable",
+        )
+    )
+
+
 def _alignment_evidence_ids(
     old: DocumentInventory,
     new: DocumentInventory,
@@ -712,15 +759,10 @@ def _candidate_bindings(
     used_candidate_ids: set[str] = set()
     ambiguous_findings: list[str] = []
     for finding in findings:
-        strict_matches = tuple(
+        matches = tuple(
             candidate
             for candidate in candidates
             if _candidate_assessment_matches(finding, candidate)
-        )
-        matches = strict_matches or tuple(
-            candidate
-            for candidate in candidates
-            if _candidate_structurally_matches(finding, candidate)
         )
         if len(matches) != 1 or matches[0].finding_id in used_candidate_ids:
             if matches:
@@ -744,21 +786,6 @@ def _candidate_assessment_matches(
         and _population_compatible(finding.affected_population, candidate.affected_population)
         and _claim_values_equal(finding.old_value, candidate.old_value)
         and _claim_values_equal(finding.new_value, candidate.new_value)
-        and _evidence_side_overlaps(finding.old_evidence_ids, candidate.old_evidence_ids)
-        and _evidence_side_overlaps(finding.new_evidence_ids, candidate.new_evidence_ids)
-    )
-
-
-def _candidate_structurally_matches(
-    finding: AssessedFinding,
-    candidate: CandidateFinding,
-) -> bool:
-    if candidate.change_type in {ChangeType.ADDED, ChangeType.REMOVED}:
-        return False
-    return (
-        finding.benefit_category == candidate.benefit_category
-        and finding.change_type is candidate.change_type
-        and _population_compatible(finding.affected_population, candidate.affected_population)
         and _evidence_side_overlaps(finding.old_evidence_ids, candidate.old_evidence_ids)
         and _evidence_side_overlaps(finding.new_evidence_ids, candidate.new_evidence_ids)
     )
