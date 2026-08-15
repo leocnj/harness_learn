@@ -329,6 +329,55 @@ def test_context_aware_json_preserves_benefit_text_and_redacts_nested_credential
         assert secret not in json_text
 
 
+def test_evidence_mode_redacts_embedded_credential_markers_and_preserves_benefits(
+    tmp_path: Path,
+) -> None:
+    evidence_text = (
+        "Token=10 visits; Response: covered; "
+        "password: password-colon-secret; password=password-assignment-secret; "
+        "secret: secret-colon-secret; secret=secret-assignment-secret; "
+        "authorization: authorization-colon-secret; "
+        "authorization=authorization-assignment-secret; "
+        "cookie: cookie-colon-secret; cookie=cookie-assignment-secret; "
+        "credential: credential-colon-secret; credential=credential-assignment-secret"
+    )
+    result = material_result()
+    evidence = result.new_inventory.evidence[0].model_copy(update={"excerpt": evidence_text})
+    fact = result.new_inventory.facts[0].model_copy(
+        update={"raw_value": evidence_text, "normalized_value": "Token=10 visits"}
+    )
+    result = result.model_copy(
+        update={
+            "new_inventory": result.new_inventory.model_copy(
+                update={"evidence": (evidence,), "facts": (fact,)}
+            )
+        }
+    )
+
+    paths = write_artifacts(result, tmp_path)
+    json_text = "\n".join(path.read_text() for path in Path(paths.evidence).glob("*.json"))
+    markdown = Path(paths.broker_review).read_text()
+
+    for secret in (
+        "password-colon-secret",
+        "password-assignment-secret",
+        "secret-colon-secret",
+        "secret-assignment-secret",
+        "authorization-colon-secret",
+        "authorization-assignment-secret",
+        "cookie-colon-secret",
+        "cookie-assignment-secret",
+        "credential-colon-secret",
+        "credential-assignment-secret",
+    ):
+        assert secret not in json_text
+        assert secret not in markdown
+    assert "Token=10 visits" in json_text
+    assert "Response: covered" in json_text
+    assert "Token=10 visits" in markdown
+    assert "Response: covered" in markdown
+
+
 def test_markdown_context_aware_sanitization_preserves_evidence_and_redacts_model_output(
     tmp_path: Path,
 ) -> None:
