@@ -26,6 +26,9 @@ from benefits_compare.diff import detect_changes
 
 _SPACE_PATTERN = re.compile(r"\s+")
 _FOOTNOTE_PATTERN = re.compile(r"\s*(?:\[\d+\]|\(\d+\)|\b\d+[).])\s*")
+_DATE_PATTERN = re.compile(
+    r"\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})\b"
+)
 _NUMERIC_TOKEN_PATTERN = re.compile(
     r"(?P<currency>\$\s*\d+(?:,\d{3})*(?:\.\d+)?|\d+(?:,\d{3})*(?:\.\d+)?\s*(?:usd|dollars?))"
     r"|(?P<percent>\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|percent))"
@@ -38,6 +41,45 @@ _SALARY_BAND_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _NEGATED_PATTERN = re.compile(r"\b(?:not|no|never|without)\b", re.IGNORECASE)
+_ADJACENT_UNIT_STOPWORDS = {
+    "a",
+    "an",
+    "and",
+    "at",
+    "before",
+    "by",
+    "for",
+    "from",
+    "in",
+    "is",
+    "no",
+    "not",
+    "of",
+    "on",
+    "or",
+    "the",
+    "to",
+    "until",
+    "without",
+}
+_UNIT_ALIASES = {
+    "count": "counts",
+    "counts": "counts",
+    "day": "days",
+    "days": "days",
+    "hour": "hours",
+    "hours": "hours",
+    "month": "months",
+    "months": "months",
+    "quarter": "quarters",
+    "quarters": "quarters",
+    "visit": "visits",
+    "visits": "visits",
+    "week": "weeks",
+    "weeks": "weeks",
+    "year": "years",
+    "years": "years",
+}
 _PLAN_PATTERN = re.compile(
     r"\b(?:ppo|hdhp|hsa|hra|fsa)(?:\s+\d+(?:,\d{3})*(?:\.\d+)?)?\b",
     re.IGNORECASE,
@@ -87,7 +129,6 @@ def verify_findings(
     alignments = align_inventories(old, new)
     deterministic_candidates = tuple(detect_changes(old, new, alignments))
     findings = tuple(sorted(batch.findings, key=lambda item: item.finding_id))
-    coverage = _coverage_ledger(old, new, batch, findings, alignments)
 
     issues: list[VerificationIssue] = _coverage_issues(
         old,
@@ -111,6 +152,15 @@ def verify_findings(
         if not finding_issues:
             accepted.append(finding)
 
+    issues.extend(_candidate_coverage_issues(deterministic_candidates, findings))
+    coverage = _coverage_ledger(
+        old,
+        new,
+        batch,
+        deterministic_candidates,
+        findings,
+        alignments,
+    )
     hard_failure = any(issue.severity in _HARD_MATERIALITIES for issue in issues)
     complete = not hard_failure and batch.complete and not coverage.failed_packet_ids
     return VerificationResult(
@@ -319,6 +369,7 @@ def _coverage_ledger(
     old: DocumentInventory,
     new: DocumentInventory,
     batch: AssessmentBatch,
+    deterministic_candidates: tuple[CandidateFinding, ...],
     findings: tuple[AssessedFinding, ...],
     alignments: Iterable[SectionAlignment],
 ) -> CoverageLedger:
@@ -330,12 +381,15 @@ def _coverage_ledger(
         for section_id in (alignment.old_section_id, alignment.new_section_id)
         if section_id is not None
     )
-    candidate_ids = sorted({finding.finding_id for finding in findings})
+    candidate_ids = sorted(candidate.finding_id for candidate in deterministic_candidates)
     assessed_candidate_ids = sorted(
         {
-            finding.finding_id
-            for finding in findings
-            if finding.model_packet_ids
+            candidate.finding_id
+            for candidate in deterministic_candidates
+            if any(
+                _candidate_assessment_matches(finding, candidate)
+                for finding in findings
+            )
         }
     )
     packet_ids = tuple(sorted(packet.packet_id for packet in batch.packets))
@@ -373,6 +427,27 @@ def _coverage_ledger(
     )
 
 
+def _candidate_coverage_issues(
+    deterministic_candidates: tuple[CandidateFinding, ...],
+    findings: tuple[AssessedFinding, ...],
+) -> list[VerificationIssue]:
+    missing_ids = tuple(
+        candidate.finding_id
+        for candidate in deterministic_candidates
+        if not any(_candidate_assessment_matches(finding, candidate) for finding in findings)
+    )
+    if not missing_ids:
+        return []
+    return [
+        VerificationIssue(
+            code="missing_candidate_coverage",
+            finding_id=None,
+            severity=Materiality.CRITICAL,
+            message=f"deterministic candidates lack assessment coverage: {', '.join(missing_ids)}",
+        )
+    ]
+
+
 def _coverage_issues(
     old: DocumentInventory,
     new: DocumentInventory,
@@ -384,6 +459,34 @@ def _coverage_issues(
     alignment_values = tuple(alignments)
     issues: list[VerificationIssue] = []
     for inventory in (old, new):
+        if (
+            not inventory.document.complete
+            or inventory.document.warnings
+            or inventory.warnings
+        ):
+            issues.append(
+                VerificationIssue(
+                    code="incomplete_inventory",
+                    finding_id=None,
+                    severity=Materiality.CRITICAL,
+                    message=f"{inventory.document.source_filename} inventory is incomplete or carries warnings",
+                )
+            )
+        if (
+            not inventory.document.source_path
+            or not inventory.document.source_filename
+            or not inventory.document.pages
+            or not inventory.sections
+            or not inventory.evidence
+        ):
+            issues.append(
+                VerificationIssue(
+                    code="missing_inventory_coverage",
+                    finding_id=None,
+                    severity=Materiality.CRITICAL,
+                    message=f"{inventory.document.source_filename} inventory lacks source, page, section, or evidence coverage",
+                )
+            )
         for page in inventory.document.pages:
             if page.extraction_status.value == "image_only":
                 issues.append(
@@ -540,6 +643,21 @@ def _matches_absence_candidate(
     )
 
 
+def _candidate_assessment_matches(
+    finding: AssessedFinding,
+    candidate: CandidateFinding,
+) -> bool:
+    if candidate.change_type in {ChangeType.ADDED, ChangeType.REMOVED}:
+        return _matches_absence_candidate(finding, candidate)
+    return (
+        finding.benefit_category == candidate.benefit_category
+        and finding.change_type is candidate.change_type
+        and _population_compatible(finding.affected_population, candidate.affected_population)
+        and tuple(sorted(finding.old_evidence_ids)) == tuple(sorted(candidate.old_evidence_ids))
+        and tuple(sorted(finding.new_evidence_ids)) == tuple(sorted(candidate.new_evidence_ids))
+    )
+
+
 def _claim_values_equal(left: str | None, right: str | None) -> bool:
     if left is None or right is None:
         return left is right
@@ -615,14 +733,24 @@ def _qualifiers_compatible(
 
 
 def _numeric_signature(value: str) -> tuple[bool, tuple[tuple[str, str], ...]] | None:
-    values: list[tuple[str, str]] = []
+    values: list[tuple[int, tuple[str, str]]] = []
+    date_spans: list[tuple[int, int]] = []
+    for match in _DATE_PATTERN.finditer(value):
+        date_spans.append((match.start(), match.end()))
+        date_unit = _date_context_unit(value, match)
+        values.append(
+            (match.start(), (f"date:{date_unit}", _normalized_date(match.group(0))))
+        )
+
     for match in _NUMERIC_TOKEN_PATTERN.finditer(value):
+        if any(start <= match.start() < end for start, end in date_spans):
+            continue
         if match.group("currency") is not None:
             unit = "currency"
         elif match.group("percent") is not None:
             unit = "percent"
         else:
-            unit = "number"
+            unit = _adjacent_unit(value, match)
         raw = match.group(0)
         raw = re.sub(r"[^0-9.,]", "", raw)
         try:
@@ -632,10 +760,64 @@ def _numeric_signature(value: str) -> tuple[bool, tuple[tuple[str, str], ...]] |
         text = format(number, "f")
         if "." in text:
             text = text.rstrip("0").rstrip(".")
-        values.append((unit, text or "0"))
+        values.append((match.start(), (unit, text or "0")))
     if not values:
         return None
-    return _NEGATED_PATTERN.search(value) is not None, tuple(values)
+    values.sort(key=lambda item: item[0])
+    return _NEGATED_PATTERN.search(value) is not None, tuple(
+        signature for _, signature in values
+    )
+
+
+def _adjacent_unit(value: str, match: re.Match[str]) -> str:
+    after = value[match.end() :]
+    next_word = re.match(r"\s*([A-Za-z]+(?:[-/][A-Za-z]+)?)", after)
+    if next_word is not None:
+        first = next_word.group(1).lower()
+        if first not in _ADJACENT_UNIT_STOPWORDS:
+            if first in {"each", "every", "per"}:
+                second_word = re.match(
+                    r"\s*[A-Za-z]+(?:[-/][A-Za-z]+)?\s+([A-Za-z]+(?:[-/][A-Za-z]+)?)",
+                    after,
+                )
+                if second_word is not None:
+                    return _normalize_unit(f"{first} {second_word.group(1)}")
+            return _normalize_unit(first)
+
+    before = value[: match.start()]
+    previous_word = re.search(r"([A-Za-z]+(?:[-/][A-Za-z]+)?)\s*$", before)
+    if previous_word is not None:
+        previous = previous_word.group(1).lower()
+        if previous not in _ADJACENT_UNIT_STOPWORDS:
+            return _normalize_unit(previous)
+    return "number"
+
+
+def _date_context_unit(value: str, match: re.Match[str]) -> str:
+    after = value[match.end() :]
+    next_word = re.match(r"\s*([A-Za-z]+(?:[-/][A-Za-z]+)?)", after)
+    if next_word is None:
+        return "date"
+    unit = next_word.group(1).lower()
+    if unit in _ADJACENT_UNIT_STOPWORDS:
+        return "date"
+    return _normalize_unit(unit)
+
+
+def _normalize_unit(value: str) -> str:
+    normalized = _SPACE_PATTERN.sub(" ", value.lower().replace("-", " ")).strip()
+    return _UNIT_ALIASES.get(normalized, normalized.replace(" ", "-"))
+
+
+def _normalized_date(value: str) -> str:
+    parts = [int(part) for part in re.split(r"[-/]", value)]
+    if len(str(parts[0])) == 4:
+        year, month, day = parts
+    else:
+        month, day, year = parts
+        if year < 100:
+            year += 2000
+    return f"{year:04d}-{month:02d}-{day:02d}"
 
 
 def _salary_signature(value: str) -> tuple[str, str] | None:
