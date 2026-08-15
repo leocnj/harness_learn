@@ -114,6 +114,10 @@ _CREDENTIAL_PATTERNS = (
         r"(?:bearer\s+)?[^,;\s]+"
     ),
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
+    re.compile(
+        r"(?i)\b(?:password|secret|authorization|cookie|cookies|"
+        r"credential|credentials)\s*[:=]\s*[^;\n]*"
+    ),
 )
 _MODEL_TEXT_PATTERNS = (
     *_CREDENTIAL_PATTERNS,
