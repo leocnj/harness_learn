@@ -75,8 +75,8 @@ def test_complete_coverage_ledger_accounts_for_comparison_scope() -> None:
     assert result.coverage.processed_pages == (1,)
     assert result.coverage.section_ids == ("new-medical", "old-medical")
     assert result.coverage.aligned_section_ids == ("new-medical", "old-medical")
-    assert result.coverage.candidate_ids == ("finding-premium",)
-    assert result.coverage.assessed_candidate_ids == ("finding-premium",)
+    assert len(result.coverage.candidate_ids) == 1
+    assert result.coverage.assessed_candidate_ids == result.coverage.candidate_ids
     assert result.coverage.packet_ids == ("packet-medical-1",)
     assert result.coverage.failed_packet_ids == ()
 
@@ -231,6 +231,63 @@ def test_numeric_support_requires_compatible_qualifiers() -> None:
         finding_id="finding-deductible",
         old_value="$10",
         new_value="$500 before deductible",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "unsupported_new_value"
+    assert result.complete is False
+
+
+def test_numeric_support_rejects_incompatible_arbitrary_units() -> None:
+    old, new = paired_inventory(old_excerpt="10 days", new_excerpt="40 hours")
+    finding = assessed_finding(
+        finding_id="finding-waiting-period",
+        old_value="10 days",
+        new_value="40 days",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "unsupported_new_value"
+    assert result.complete is False
+
+
+def test_numeric_support_rejects_incompatible_count_semantics() -> None:
+    old, new = paired_inventory(old_excerpt="5 visits", new_excerpt="5 days")
+    finding = assessed_finding(
+        finding_id="finding-count",
+        old_value="5 visits",
+        new_value="5 visits",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.findings == ()
+    assert result.issues[0].code == "unsupported_new_value"
+    assert result.complete is False
+
+
+def test_numeric_support_rejects_incompatible_date_semantics() -> None:
+    old, new = paired_inventory(
+        old_excerpt="2025-01-01 plan year",
+        new_excerpt="2025-01-01 calendar year",
+    )
+    finding = assessed_finding(
+        finding_id="finding-effective-date",
+        old_value="2025-01-01 plan year",
+        new_value="2025-01-01 plan year",
         old_evidence_ids=("old-cell",),
         new_evidence_ids=("new-cell",),
         materiality=Materiality.HIGH,
@@ -469,7 +526,25 @@ def test_forged_absence_search_marker_is_not_sufficient() -> None:
 
 def test_recomputed_absence_provenance_retains_removal() -> None:
     old, new = paired_inventory(old_excerpt="covered", new_excerpt="covered")
-    new = new.model_copy(update={"sections": (), "facts": (), "evidence": ()})
+    old = old.model_copy(
+        update={
+            "sections": (old.sections[0].model_copy(update={"entity_names": ("medical",)}),),
+        }
+    )
+    new = new.model_copy(
+        update={
+            "sections": (
+                new.sections[0].model_copy(
+                    update={
+                        "entity_names": ("medical",),
+                        "fact_ids": (),
+                        "evidence_ids": ("new-cell",),
+                    }
+                ),
+            ),
+            "facts": (),
+        }
+    )
     finding = assessed_finding(
         finding_id="finding-removed",
         old_value="covered",
@@ -488,9 +563,35 @@ def test_recomputed_absence_provenance_retains_removal() -> None:
     assert result.complete is True
 
 
+def test_omitted_deterministic_candidate_forces_incomplete_and_is_ledgered() -> None:
+    old, new = paired_two_fact_inventory()
+    finding = assessed_finding(
+        finding_id="finding-premium",
+        old_value="$500",
+        new_value="$600",
+        old_evidence_ids=("old-cell",),
+        new_evidence_ids=("new-cell",),
+        materiality=Materiality.HIGH,
+    )
+
+    result = verify_findings(old, new, batch_for(finding))
+
+    assert result.complete is False
+    assert len(result.coverage.candidate_ids) == 2
+    assert len(set(result.coverage.candidate_ids) - set(result.coverage.assessed_candidate_ids)) == 1
+    assert any(issue.code == "missing_candidate_coverage" for issue in result.issues)
+
+
 def test_absence_provenance_requires_matching_benefit_category() -> None:
     old, new = paired_inventory(old_excerpt="covered", new_excerpt="covered")
-    new = new.model_copy(update={"sections": (), "facts": (), "evidence": ()})
+    new = new.model_copy(
+        update={
+            "sections": (
+                new.sections[0].model_copy(update={"fact_ids": (), "evidence_ids": ("new-cell",)}),
+            ),
+            "facts": (),
+        }
+    )
     finding = assessed_finding(
         finding_id="finding-removed",
         old_value="covered",
@@ -510,7 +611,14 @@ def test_absence_provenance_requires_matching_benefit_category() -> None:
 
 def test_absence_provenance_requires_matching_affected_population() -> None:
     old, new = paired_inventory(old_excerpt="covered", new_excerpt="covered")
-    new = new.model_copy(update={"sections": (), "facts": (), "evidence": ()})
+    new = new.model_copy(
+        update={
+            "sections": (
+                new.sections[0].model_copy(update={"fact_ids": (), "evidence_ids": ("new-cell",)}),
+            ),
+            "facts": (),
+        }
+    )
     finding = assessed_finding(
         finding_id="finding-removed",
         old_value="covered",
@@ -600,6 +708,17 @@ def test_complete_packet_with_no_findings_is_valid_no_change_comparison() -> Non
     assert result.complete is True
 
 
+def test_empty_inventory_is_incomplete_without_inventory_coverage() -> None:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$500")
+    old = coverage_missing_inventory(old)
+    new = coverage_missing_inventory(new)
+
+    result = verify_findings(old, new, empty_batch())
+
+    assert result.complete is False
+    assert any(issue.code == "missing_inventory_coverage" for issue in result.issues)
+
+
 def batch_for(
     finding: AssessedFinding,
     *,
@@ -640,6 +759,45 @@ def no_change_batch() -> AssessmentBatch:
         ),
         findings=(),
         complete=True,
+    )
+
+
+def paired_two_fact_inventory() -> tuple[DocumentInventory, DocumentInventory]:
+    old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
+    old_extra_evidence = evidence("old-cell-2", OLD_SHA, "$100", None)
+    new_extra_evidence = evidence("new-cell-2", NEW_SHA, "$200", None)
+    old_extra_fact = make_fact(
+        "old-fact-2", "Deductible", "$100", "old-medical", "old-cell-2"
+    )
+    new_extra_fact = make_fact(
+        "new-fact-2", "Deductible", "$200", "new-medical", "new-cell-2"
+    )
+    return (
+        old.model_copy(
+            update={
+                "facts": (*old.facts, old_extra_fact),
+                "evidence": (*old.evidence, old_extra_evidence),
+            }
+        ),
+        new.model_copy(
+            update={
+                "facts": (*new.facts, new_extra_fact),
+                "evidence": (*new.evidence, new_extra_evidence),
+            }
+        ),
+    )
+
+
+def coverage_missing_inventory(inventory: DocumentInventory) -> DocumentInventory:
+    return inventory.model_copy(
+        update={
+            "document": inventory.document.model_copy(
+                update={"complete": False, "warnings": ("coverage missing",)}
+            ),
+            "sections": (),
+            "facts": (),
+            "evidence": (),
+        }
     )
 
 
