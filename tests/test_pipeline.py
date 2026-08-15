@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import benefits_compare.pipeline as pipeline_module
+from benefits_compare.assess import PacketBuildResult
 from benefits_compare.contracts import (
     AssessmentPacket,
     ComparisonRequest,
@@ -15,8 +16,10 @@ from benefits_compare.contracts import (
     PacketResult,
     PipelineResult,
     RunStatus,
+    SkippedAssessmentPacket,
 )
 from benefits_compare.pipeline import run_comparison
+from benefits_compare.settings import HarnessSettings
 from tests.fixtures.build_pdfs import build_table_pdf
 
 
@@ -115,6 +118,41 @@ def test_model_failure_propagates_to_run_status(tmp_path: Path) -> None:
     assert result.assessment.packets[0].error_code == "quota_exhausted"
     assert result.verification is not None
     assert result.verification.complete is False
+
+
+def test_pipeline_reports_skipped_oversized_packets_as_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = request_for_fixture_pair(tmp_path)
+    skipped = SkippedAssessmentPacket(
+        packet_id="packet:coverage:oversized",
+        top_level_section="coverage",
+        serialized_chars=50_000,
+        max_serialized_chars=40_000,
+        reason="max_serialized_chars_exceeded",
+    )
+    monkeypatch.setattr(
+        pipeline_module,
+        "build_packets_with_skips",
+        lambda *_args, **_kwargs: PacketBuildResult(packets=(), skipped_packets=(skipped,)),
+    )
+
+    result = run_comparison(
+        request,
+        FakeGeminiRunner(valid_assessment),
+        settings=HarnessSettings(max_packet_chars=40_000),
+    )
+
+    assert result.run_status is RunStatus.INCOMPLETE
+    assert result.assessment is not None
+    assert result.assessment.skipped_packets == (skipped,)
+    assess_stage = next(stage for stage in result.stages if stage.name == "assess")
+    assert assess_stage.error_code == "oversized_packet_skipped"
+    assert result.metadata["settings"]["provider"] == "antigravity"
+    assert result.metadata["settings"]["antigravity_model"] == "Gemini 3.5 Flash (High)"
+    assert result.metadata["settings"]["max_packet_chars"] == 40_000
+    assert result.verification is not None
+    assert not result.verification.complete
 
 
 def test_repeated_runs_are_structurally_equivalent(tmp_path: Path) -> None:

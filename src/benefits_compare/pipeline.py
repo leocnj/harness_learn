@@ -8,7 +8,11 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from benefits_compare.align import align_inventories
-from benefits_compare.assess import AssessmentRunner, assess_packets, build_packets
+from benefits_compare.assess import (
+    AssessmentRunner,
+    assess_packets,
+    build_packets_with_skips,
+)
 from benefits_compare.contracts import (
     AssessmentBatch,
     ComparisonRequest,
@@ -57,6 +61,7 @@ def run_comparison(
     model prompts and responses are never copied into them.
     """
 
+    effective_settings = settings or HarnessSettings()
     stages: list[StageRecord] = []
     failures: list[dict[str, str]] = []
     recovery_dir: Path | None = None
@@ -67,7 +72,7 @@ def run_comparison(
     assessment: AssessmentBatch | None = None
     verification: VerificationResult | None = None
     metadata: dict[str, Any] = {
-        "settings": _settings_metadata(request, settings),
+        "settings": _settings_metadata(request, effective_settings),
         "versions": {},
         "failures": failures,
     }
@@ -331,8 +336,19 @@ def run_comparison(
         )
 
         try:
-            packets = build_packets(old_inventory, new_inventory, alignments, candidates)
-            assessment = assess_packets(packets, runner)
+            packet_build = build_packets_with_skips(
+                old_inventory,
+                new_inventory,
+                alignments,
+                candidates,
+                max_serialized_chars=effective_settings.max_packet_chars,
+            )
+            assessment = assess_packets(
+                packet_build.packets,
+                runner,
+                max_serialized_chars=effective_settings.max_packet_chars,
+                skipped_packets=packet_build.skipped_packets,
+            )
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             error_code = _stage_error_code("assess", exc)
             failures.append(_failure("assess", error_code))
@@ -353,7 +369,13 @@ def run_comparison(
             )
         assessment_warnings = tuple(
             warning for packet in assessment.packets for warning in packet.warnings
+        ) + tuple(f"{packet.packet_id}: {packet.reason}" for packet in assessment.skipped_packets)
+        assessment_error_code = next(
+            (packet.error_code for packet in assessment.packets if packet.error_code), None
         )
+        if assessment.skipped_packets:
+            assessment_error_code = "oversized_packet_skipped"
+            failures.append(_failure("assess", assessment_error_code))
         _record_stage(
             stages,
             recovery_dir,
@@ -366,16 +388,11 @@ def run_comparison(
                 else RunStatus.COMPLETE
             ),
             warnings=assessment_warnings,
-            error_code=(
-                next(
-                    (packet.error_code for packet in assessment.packets if packet.error_code), None
-                )
-                if not assessment.complete
-                else None
-            ),
+            error_code=assessment_error_code if not assessment.complete else None,
             snapshot={
                 "packets": len(assessment.packets),
                 "findings": len(assessment.findings),
+                "skipped_packets": len(assessment.skipped_packets),
             },
         )
 
@@ -700,11 +717,15 @@ def _settings_metadata(
     if settings is None:
         return {"gemini_model": request.model}
     return {
+        "provider": settings.provider,
+        "antigravity_executable": settings.antigravity_executable,
+        "antigravity_model": settings.antigravity_model,
         "gemini_executable": settings.gemini_executable,
         "gemini_model": settings.gemini_model,
         "minimum_gemini_version": str(settings.minimum_gemini_version),
         "packet_timeout_seconds": settings.packet_timeout_seconds,
         "max_packet_attempts": settings.max_packet_attempts,
+        "max_packet_chars": settings.max_packet_chars,
         "allow_paid_overage": settings.allow_paid_overage,
     }
 
