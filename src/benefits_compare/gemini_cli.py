@@ -126,7 +126,9 @@ class GeminiCliRunner:
         except InvalidVersion:
             return _preflight_failure("invalid_cli_version", executable=executable, version=version)
         if parsed_version < self.settings.minimum_gemini_version:
-            return _preflight_failure("unsupported_cli_version", executable=executable, version=version)
+            return _preflight_failure(
+                "unsupported_cli_version", executable=executable, version=version
+            )
 
         session_id = str(uuid.uuid4())
         warnings: tuple[str, ...] = ()
@@ -292,7 +294,10 @@ class GeminiCliRunner:
                 )
             return (
                 _preflight_failure(
-                    error_code, executable=executable, version=version, model=self.settings.gemini_model
+                    error_code,
+                    executable=executable,
+                    version=version,
+                    model=self.settings.gemini_model,
                 ),
                 (),
             )
@@ -553,7 +558,13 @@ def _packet_result_from_process(
             stats=_schema_failure_stats(
                 outer,
                 response,
-                [{"loc": ["findings"], "msg": str(exc) or "Invalid finding.", "type": "value_error"}],
+                [
+                    {
+                        "loc": ["findings"],
+                        "msg": str(exc) or "Invalid finding.",
+                        "type": "value_error",
+                    }
+                ],
             ),
         )
     stats = outer.get("stats", {})

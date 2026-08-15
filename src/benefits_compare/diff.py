@@ -20,10 +20,14 @@ _SPACE_PATTERN = re.compile(r"\s+")
 _PUNCTUATION_PATTERN = re.compile(r"[^a-z0-9]+")
 _FOOTNOTE_MARKER_PATTERN = re.compile(r"\s*(?:\[\d+\]|\(\d+\)|\b\d+[).])\s*", re.IGNORECASE)
 _EXCEPTION_PATTERN = re.compile(r"\bexcept\s+[^,;.]+", re.IGNORECASE)
-_MODALITY_PATTERN = re.compile(r"\b(?:may|must|shall|can|cannot|not|no|only|after)\b", re.IGNORECASE)
+_MODALITY_PATTERN = re.compile(
+    r"\b(?:may|must|shall|can|cannot|not|no|only|after)\b", re.IGNORECASE
+)
 _NEGATION_PATTERN = re.compile(r"\b(?:not|no|without|never|cannot)\b", re.IGNORECASE)
 _CURRENCY_PATTERN = re.compile(r"\$\s*[\d,]+(?:\.\d+)?")
-_ENTITY_LABEL_PATTERN = re.compile(r"\b(?:administrator|carrier|vendor|network|plan|formulary)\b", re.IGNORECASE)
+_ENTITY_LABEL_PATTERN = re.compile(
+    r"\b(?:administrator|carrier|vendor|network|plan|formulary)\b", re.IGNORECASE
+)
 
 _NUMERIC_TYPES = {
     "age",
@@ -239,9 +243,9 @@ def _fact_match_score(
         score += 10
     old_location = _evidence_location_signature(old_fact, old_evidence)
     new_location = _evidence_location_signature(new_fact, new_evidence)
-    if old_location == new_location or _evidence_location_anchor(old_fact, old_evidence) == _evidence_location_anchor(
-        new_fact, new_evidence
-    ):
+    if old_location == new_location or _evidence_location_anchor(
+        old_fact, old_evidence
+    ) == _evidence_location_anchor(new_fact, new_evidence):
         score += 10
     return score
 
@@ -404,7 +408,10 @@ def _diff_section_entities(
         return []
 
     changed_pairs = {
-        (_normalize_entity(_display_value(old_fact) or ""), _normalize_entity(_display_value(new_fact) or ""))
+        (
+            _normalize_entity(_display_value(old_fact) or ""),
+            _normalize_entity(_display_value(new_fact) or ""),
+        )
         for old_fact, new_fact in _match_facts(old_facts, new_facts, old_evidence, new_evidence)[0]
         if not _facts_semantically_equal(old_fact, new_fact)
     }
@@ -420,7 +427,9 @@ def _diff_section_entities(
     if not old_ids or not new_ids:
         return []
     tags = set(_section_tags(new_section, new_facts, added=False))
-    tags.update({"network" if "network" in _normalize_label(new_section.heading) else "vendor_rename"})
+    tags.update(
+        {"network" if "network" in _normalize_label(new_section.heading) else "vendor_rename"}
+    )
     return [
         _candidate(
             category=new_section.category or old_section.category,
@@ -542,16 +551,17 @@ def _is_qualifier_change(old_fact: BenefitFact, new_fact: BenefitFact) -> bool:
         return True
     old_value = _semantic_value(old_fact) or ""
     new_value = _semantic_value(new_fact) or ""
-    return (
-        _qualifier_base(old_value) == _qualifier_base(new_value)
-        and _qualifier_signature(old_value) != _qualifier_signature(new_value)
-    )
+    return _qualifier_base(old_value) == _qualifier_base(new_value) and _qualifier_signature(
+        old_value
+    ) != _qualifier_signature(new_value)
 
 
 def _is_entity_fact(old_fact: BenefitFact, new_fact: BenefitFact) -> bool:
     if old_fact.value_type == "vendor" or new_fact.value_type == "vendor":
         return True
-    return bool(_ENTITY_LABEL_PATTERN.search(old_fact.label) or _ENTITY_LABEL_PATTERN.search(new_fact.label))
+    return bool(
+        _ENTITY_LABEL_PATTERN.search(old_fact.label) or _ENTITY_LABEL_PATTERN.search(new_fact.label)
+    )
 
 
 def _change_tags(
@@ -587,12 +597,18 @@ def _change_tags(
         tags.add("oop_max")
     if "network" in f"{old_section.heading} {new_section.heading} {fact.label}".lower():
         tags.add("network")
-    if any(
-        term in f"{old_section.heading} {new_section.heading} {fact.label}".lower()
-        for term in ("administrator", "carrier", "vendor", "formulary")
-    ) or fact.value_type == "vendor":
+    if (
+        any(
+            term in f"{old_section.heading} {new_section.heading} {fact.label}".lower()
+            for term in ("administrator", "carrier", "vendor", "formulary")
+        )
+        or fact.value_type == "vendor"
+    ):
         tags.add("vendor_rename")
-    if any(term in text for term in ("contribution limit", "contribution maximum", "hsa limit", "fsa limit")):
+    if any(
+        term in text
+        for term in ("contribution limit", "contribution maximum", "hsa limit", "fsa limit")
+    ):
         tags.add("contribution_limit")
     if "incentive" in text:
         tags.add("incentive")
@@ -609,24 +625,42 @@ def _change_tags(
             tags.add("plan_removed")
         if _is_eligibility_section(old_section):
             tags.add("eligibility_loss")
-    if _is_not_covered(new_value) or (old_fact is not None and new_fact is None and old_section.category == "coverage"):
+    if _is_not_covered(new_value) or (
+        old_fact is not None and new_fact is None and old_section.category == "coverage"
+    ):
         tags.add("coverage_removed")
-    if old_fact is not None and new_fact is not None and _is_funding_reduction(old_value, new_value, old_section, new_section):
+    if (
+        old_fact is not None
+        and new_fact is not None
+        and _is_funding_reduction(old_value, new_value, old_section, new_section)
+    ):
         tags.add("funding_reduction")
     if _is_eligibility_loss(old_value, new_value, old_section, new_section):
         tags.add("eligibility_loss")
-    if old_fact is not None and new_fact is not None and _normalize_context(old_fact.context) != _normalize_context(new_fact.context):
+    if (
+        old_fact is not None
+        and new_fact is not None
+        and _normalize_context(old_fact.context) != _normalize_context(new_fact.context)
+    ):
         tags.add("context_changed")
-        if _context_dimension(old_fact.context, "population") != _context_dimension(new_fact.context, "population"):
+        if _context_dimension(old_fact.context, "population") != _context_dimension(
+            new_fact.context, "population"
+        ):
             tags.add("population_changed")
-        if _context_dimension(old_fact.context, "plan") != _context_dimension(new_fact.context, "plan"):
+        if _context_dimension(old_fact.context, "plan") != _context_dimension(
+            new_fact.context, "plan"
+        ):
             tags.add("plan_changed")
     return tuple(sorted(tags))
 
 
-def _section_tags(section: BenefitSection, facts: tuple[BenefitFact, ...], *, added: bool) -> tuple[str, ...]:
+def _section_tags(
+    section: BenefitSection, facts: tuple[BenefitFact, ...], *, added: bool
+) -> tuple[str, ...]:
     tags: set[str] = set()
-    text = " ".join((section.heading, section.category, *section.entity_names, *(fact.label for fact in facts))).lower()
+    text = " ".join(
+        (section.heading, section.category, *section.entity_names, *(fact.label for fact in facts))
+    ).lower()
     if _is_plan_section(section):
         tags.add("plan_removed" if not added else "plan_added")
     if _is_eligibility_section(section):
@@ -656,7 +690,9 @@ def _section_evidence_ids(
 
 
 def _fact_evidence_ids_valid(fact: BenefitFact, evidence: dict[str, EvidenceRef]) -> bool:
-    return bool(fact.evidence_ids) and all(evidence_id in evidence for evidence_id in fact.evidence_ids)
+    return bool(fact.evidence_ids) and all(
+        evidence_id in evidence for evidence_id in fact.evidence_ids
+    )
 
 
 def _fact_is_absent(fact: BenefitFact, opposite_facts: tuple[BenefitFact, ...]) -> bool:
@@ -677,7 +713,9 @@ def _section_entity_value(section: BenefitSection) -> str:
 
 def _affected_population(old_fact: BenefitFact | None, new_fact: BenefitFact | None) -> str:
     if old_fact is None:
-        return (new_fact.context if new_fact is not None else "unspecified").strip() or "unspecified"
+        return (
+            new_fact.context if new_fact is not None else "unspecified"
+        ).strip() or "unspecified"
     if new_fact is None:
         return old_fact.context.strip() or "unspecified"
     if _normalize_context(old_fact.context) == _normalize_context(new_fact.context):
@@ -729,11 +767,22 @@ def _is_eligibility_loss(
     old_section: BenefitSection,
     new_section: BenefitSection,
 ) -> bool:
-    text = " ".join((old_section.heading, new_section.heading, old_value or "", new_value or "")).lower()
-    if old_section.category != "eligibility" and new_section.category != "eligibility" and "eligible" not in text:
+    text = " ".join(
+        (old_section.heading, new_section.heading, old_value or "", new_value or "")
+    ).lower()
+    if (
+        old_section.category != "eligibility"
+        and new_section.category != "eligibility"
+        and "eligible" not in text
+    ):
         return False
-    old_positive = any(term in (old_value or "").lower() for term in ("eligible", "included", "yes", "covered"))
-    new_negative = any(term in (new_value or "").lower() for term in ("not eligible", "excluded", "no", "not covered"))
+    old_positive = any(
+        term in (old_value or "").lower() for term in ("eligible", "included", "yes", "covered")
+    )
+    new_negative = any(
+        term in (new_value or "").lower()
+        for term in ("not eligible", "excluded", "no", "not covered")
+    )
     return old_positive and new_negative
 
 
@@ -837,9 +886,7 @@ def _normalize_label(value: str) -> str:
 
 def _normalize_context(value: str) -> str:
     parts = tuple(
-        _SPACE_PATTERN.sub(" ", part.lower()).strip()
-        for part in value.split("|")
-        if part.strip()
+        _SPACE_PATTERN.sub(" ", part.lower()).strip() for part in value.split("|") if part.strip()
     )
     if len(parts) > 1 and all("=" in part for part in parts):
         return " | ".join(sorted(parts))
@@ -870,7 +917,10 @@ def _is_footnote_marker_only(value: str) -> bool:
 def _amounts(value: str | None) -> list[float]:
     if value is None:
         return []
-    return [float(match.replace("$", "").replace(",", "").strip()) for match in _CURRENCY_PATTERN.findall(value)]
+    return [
+        float(match.replace("$", "").replace(",", "").strip())
+        for match in _CURRENCY_PATTERN.findall(value)
+    ]
 
 
 def _unique_tuple(values: Iterable[str]) -> tuple[str, ...]:
@@ -901,9 +951,15 @@ def _deduplicate_and_sort(candidates: list[CandidateFinding]) -> list[CandidateF
             continue
         by_id[candidate.finding_id] = existing.model_copy(
             update={
-                "old_evidence_ids": _unique_tuple((*existing.old_evidence_ids, *candidate.old_evidence_ids)),
-                "new_evidence_ids": _unique_tuple((*existing.new_evidence_ids, *candidate.new_evidence_ids)),
-                "detector_sources": _unique_tuple((*existing.detector_sources, *candidate.detector_sources)),
+                "old_evidence_ids": _unique_tuple(
+                    (*existing.old_evidence_ids, *candidate.old_evidence_ids)
+                ),
+                "new_evidence_ids": _unique_tuple(
+                    (*existing.new_evidence_ids, *candidate.new_evidence_ids)
+                ),
+                "detector_sources": _unique_tuple(
+                    (*existing.detector_sources, *candidate.detector_sources)
+                ),
             }
         )
     return sorted(by_id.values(), key=lambda candidate: candidate.finding_id)

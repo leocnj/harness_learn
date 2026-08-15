@@ -50,7 +50,16 @@ def align_inventories(old: DocumentInventory, new: DocumentInventory) -> list[Se
     new_positions = {section.section_id: index for index, section in enumerate(new.sections)}
 
     scored_pairs = [
-        _score_pair(old_section, new_section, old_facts, new_facts, old_positions, new_positions, len(old.sections), len(new.sections))
+        _score_pair(
+            old_section,
+            new_section,
+            old_facts,
+            new_facts,
+            old_positions,
+            new_positions,
+            len(old.sections),
+            len(new.sections),
+        )
         for old_section in old.sections
         for new_section in new.sections
     ]
@@ -87,7 +96,10 @@ def align_inventories(old: DocumentInventory, new: DocumentInventory) -> list[Se
         new_section = pair["new_section"]
         if pair["score"] < SETTINGS.alignment_threshold:
             continue
-        if old_section.section_id not in remaining_old or new_section.section_id not in remaining_new:
+        if (
+            old_section.section_id not in remaining_old
+            or new_section.section_id not in remaining_new
+        ):
             continue
 
         margin = _ambiguity_margin(
@@ -99,7 +111,11 @@ def align_inventories(old: DocumentInventory, new: DocumentInventory) -> list[Se
             original_old_margin=original_old_margin,
             original_new_margin=original_new_margin,
         )
-        status = AlignmentStatus.AMBIGUOUS if margin < SETTINGS.ambiguity_margin else AlignmentStatus.MATCHED
+        status = (
+            AlignmentStatus.AMBIGUOUS
+            if margin < SETTINGS.ambiguity_margin
+            else AlignmentStatus.MATCHED
+        )
         alignments.append(
             SectionAlignment(
                 alignment_id=_alignment_id(old_section.section_id, new_section.section_id),
@@ -157,7 +173,9 @@ def _score_pair(
     old_count: int,
     new_count: int,
 ) -> dict[str, object]:
-    heading = _token_similarity(_heading_tokens(old_section.heading), _heading_tokens(new_section.heading))
+    heading = _token_similarity(
+        _heading_tokens(old_section.heading), _heading_tokens(new_section.heading)
+    )
     category = 1.0 if old_section.category == new_section.category else 0.0
     entities = _entity_similarity(
         _entity_tokens(old_section.entity_names),
@@ -243,7 +261,9 @@ def _top_two_margin(candidates: list[dict[str, object]]) -> float:
     return round(candidates[0]["score"] - candidates[1]["score"], 6)
 
 
-def _neighbor_consistency(*, old_index: int, new_index: int, old_count: int, new_count: int) -> float:
+def _neighbor_consistency(
+    *, old_index: int, new_index: int, old_count: int, new_count: int
+) -> float:
     old_position = _relative_position(old_index, old_count)
     new_position = _relative_position(new_index, new_count)
     return round(1.0 - abs(old_position - new_position), 6)
@@ -266,7 +286,9 @@ def _signals(pair: dict[str, object], *, margin: float) -> tuple[str, ...]:
     )
 
 
-def _absence_search_terms(section: BenefitSection, facts: tuple[BenefitFact, ...]) -> tuple[str, ...]:
+def _absence_search_terms(
+    section: BenefitSection, facts: tuple[BenefitFact, ...]
+) -> tuple[str, ...]:
     terms: list[str] = []
     _append_unique(terms, section.heading)
     for term in _normalized_tokens_in_order(section.heading):

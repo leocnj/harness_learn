@@ -41,7 +41,9 @@ PRINTED_PAGE_PATTERNS = (
 FOOTNOTE_PATTERN = re.compile(r"^(?P<marker>\d+)[\).]?\s+(?P<body>.+)$")
 FOOTNOTE_MARKER_PATTERN = re.compile(r"\[(?P<marker>\d+)\]")
 DATE_PATTERN = re.compile(r"^(?P<month>\d{1,2})/(?P<day>\d{1,2})/(?P<year>\d{4})$")
-COUNT_PATTERN = re.compile(r"^(?P<count>\d+)\s+(?:visit|visits|day|days|hour|hours|session|sessions)\b", re.IGNORECASE)
+COUNT_PATTERN = re.compile(
+    r"^(?P<count>\d+)\s+(?:visit|visits|day|days|hour|hours|session|sessions)\b", re.IGNORECASE
+)
 AGE_PATTERN = re.compile(r"^\d+\+$")
 WHITESPACE_PATTERN = re.compile(r"\s+")
 
@@ -314,7 +316,9 @@ def _normalize_fact_value(
     footnotes: dict[str, FootnoteRef],
 ) -> NormalizedFact:
     markers = FOOTNOTE_MARKER_PATTERN.findall(raw_value)
-    value_without_markers = WHITESPACE_PATTERN.sub(" ", FOOTNOTE_MARKER_PATTERN.sub("", raw_value)).strip()
+    value_without_markers = WHITESPACE_PATTERN.sub(
+        " ", FOOTNOTE_MARKER_PATTERN.sub("", raw_value)
+    ).strip()
     lower_value = value_without_markers.lower()
     normalized_row_label = _normalize_key(row_label)
 
@@ -324,7 +328,9 @@ def _normalize_fact_value(
     if "except " in lower_value:
         qualifiers.append(_normalize_key(lower_value[lower_value.index("except ") :]))
 
-    footnote_refs = sorted((footnotes[marker] for marker in markers if marker in footnotes), key=lambda ref: ref.body)
+    footnote_refs = sorted(
+        (footnotes[marker] for marker in markers if marker in footnotes), key=lambda ref: ref.body
+    )
     qualifiers.extend(f"footnote:{ref.body}" for ref in footnote_refs)
     footnote_evidence_ids = tuple(ref.evidence_id for ref in footnote_refs)
     unique_qualifiers = tuple(dict.fromkeys(qualifiers))
@@ -337,14 +343,23 @@ def _normalize_fact_value(
             _format_currency(match.group(0))
             for match in re.finditer(r"\$\s*\d[\d,]*(?:\.\d+)?", value_without_markers)
         ]
-        return NormalizedFact(" / ".join(amounts), "currency_range", unique_qualifiers, footnote_evidence_ids)
+        return NormalizedFact(
+            " / ".join(amounts), "currency_range", unique_qualifiers, footnote_evidence_ids
+        )
 
     if currency_match := re.search(r"\$\s*\d[\d,]*(?:\.\d+)?", value_without_markers):
-        return NormalizedFact(_format_currency(currency_match.group(0)), "currency", unique_qualifiers, footnote_evidence_ids)
+        return NormalizedFact(
+            _format_currency(currency_match.group(0)),
+            "currency",
+            unique_qualifiers,
+            footnote_evidence_ids,
+        )
 
     if percentage_match := re.search(r"(\d+(?:\.\d+)?)\s*%", value_without_markers):
         percentage = _format_decimal(Decimal(percentage_match.group(1)))
-        return NormalizedFact(f"{percentage} PERCENT", "percentage", unique_qualifiers, footnote_evidence_ids)
+        return NormalizedFact(
+            f"{percentage} PERCENT", "percentage", unique_qualifiers, footnote_evidence_ids
+        )
 
     if DATE_PATTERN.match(value_without_markers):
         month_text, day_text, year_text = value_without_markers.split("/")
@@ -352,15 +367,28 @@ def _normalize_fact_value(
         return NormalizedFact(parsed.isoformat(), "date", unique_qualifiers, footnote_evidence_ids)
 
     if count_match := COUNT_PATTERN.match(value_without_markers):
-        return NormalizedFact(f"{count_match.group('count')} COUNT", "count", unique_qualifiers, footnote_evidence_ids)
+        return NormalizedFact(
+            f"{count_match.group('count')} COUNT", "count", unique_qualifiers, footnote_evidence_ids
+        )
 
     if AGE_PATTERN.fullmatch(value_without_markers):
-        return NormalizedFact(f"AGE {value_without_markers}", "age", unique_qualifiers, footnote_evidence_ids)
+        return NormalizedFact(
+            f"AGE {value_without_markers}", "age", unique_qualifiers, footnote_evidence_ids
+        )
 
     if normalized_row_label in VENDOR_LABELS:
-        return NormalizedFact(_title_case_words(value_without_markers), "vendor", unique_qualifiers, footnote_evidence_ids)
+        return NormalizedFact(
+            _title_case_words(value_without_markers),
+            "vendor",
+            unique_qualifiers,
+            footnote_evidence_ids,
+        )
 
-    if normalized_row_label == "eligibility" or "hours per week" in lower_value or "waiting period" in lower_value:
+    if (
+        normalized_row_label == "eligibility"
+        or "hours per week" in lower_value
+        or "waiting period" in lower_value
+    ):
         return NormalizedFact(
             f"ELIGIBILITY: {value_without_markers.upper()}",
             "eligibility",
@@ -369,7 +397,9 @@ def _normalize_fact_value(
         )
 
     if value_without_markers:
-        return NormalizedFact(value_without_markers.upper(), "text", unique_qualifiers, footnote_evidence_ids)
+        return NormalizedFact(
+            value_without_markers.upper(), "text", unique_qualifiers, footnote_evidence_ids
+        )
 
     return NormalizedFact(None, "text", unique_qualifiers, footnote_evidence_ids)
 
@@ -413,7 +443,14 @@ def _parse_column_header(header: str) -> dict[str, str | None]:
     scope = "only" if "spouse only" in lower else None
 
     plan = cleaned
-    trim_markers = (" In-Network", " Out-of-Network", " Team Member Only", " Employee Only", " Spouse Only", " Family")
+    trim_markers = (
+        " In-Network",
+        " Out-of-Network",
+        " Team Member Only",
+        " Employee Only",
+        " Spouse Only",
+        " Family",
+    )
     trim_index = len(cleaned)
     for marker in trim_markers:
         index = cleaned.find(marker)
@@ -465,7 +502,11 @@ def _repeated_page_texts(document: DocumentArtifact) -> set[str]:
 
     counts: Counter[str] = Counter()
     for page in document.pages:
-        band_texts = {_normalize_key(block.text) for block in _header_footer_band_blocks(page.blocks) if block.text.strip()}
+        band_texts = {
+            _normalize_key(block.text)
+            for block in _header_footer_band_blocks(page.blocks)
+            if block.text.strip()
+        }
         counts.update(band_texts)
 
     minimum_pages = max(2, math.ceil(len(document.pages) * 0.4))

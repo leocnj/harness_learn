@@ -114,9 +114,7 @@ _CREDENTIAL_PATTERNS = (
         r"(?:bearer\s+)?[^,;\s]+"
     ),
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
-    re.compile(
-        r"(?i)\bclient[_\s-]*(?:secret|credentials?)\s*[:=]\s*[^;\n]*"
-    ),
+    re.compile(r"(?i)\bclient[_\s-]*(?:secret|credentials?)\s*[:=]\s*[^;\n]*"),
     re.compile(
         r"(?i)\b(?:password|secret|authorization|cookie|cookies|"
         r"credential|credentials)\s*[:=]\s*[^;\n]*"
@@ -292,16 +290,16 @@ def _run_payload(result: PipelineResult) -> dict[str, object]:
 
     stages = [_model_dump(stage) for stage in result.stages]
     stage_warnings = [
-        f"{stage['name']}: {warning}"
-        for stage in stages
-        for warning in stage.get("warnings", ())
+        f"{stage['name']}: {warning}" for stage in stages for warning in stage.get("warnings", ())
     ]
     stage_failures = [
-        f"{stage['name']}: {stage['error_code']}"
-        for stage in stages
-        if stage.get("error_code")
+        f"{stage['name']}: {stage['error_code']}" for stage in stages if stage.get("error_code")
     ]
-    warnings = [*stage_warnings, *_inventory_warnings(old_inventory, "old"), *_inventory_warnings(new_inventory, "new")]
+    warnings = [
+        *stage_warnings,
+        *_inventory_warnings(old_inventory, "old"),
+        *_inventory_warnings(new_inventory, "new"),
+    ]
     failures = list(stage_failures)
 
     packets: list[dict[str, object]] = []
@@ -322,9 +320,7 @@ def _run_payload(result: PipelineResult) -> dict[str, object]:
             )
             warnings.extend(f"packet {packet.packet_id}: {warning}" for warning in packet.warnings)
             if not packet.complete or packet.error_code:
-                failures.append(
-                    f"packet {packet.packet_id}: {packet.error_code or 'incomplete'}"
-                )
+                failures.append(f"packet {packet.packet_id}: {packet.error_code or 'incomplete'}")
     model_stats = {"packets": packets}
 
     verification_issues = result.verification.issues if result.verification is not None else ()
@@ -366,9 +362,7 @@ def _inventory_warnings(inventory: DocumentInventory | None, side: str) -> list[
     if inventory is None:
         return []
     warnings = [f"{side} inventory: {warning}" for warning in inventory.warnings]
-    warnings.extend(
-        f"{side} document: {warning}" for warning in inventory.document.warnings
-    )
+    warnings.extend(f"{side} document: {warning}" for warning in inventory.document.warnings)
     warnings.extend(
         f"{side} page {page.pdf_page}: {warning}"
         for page in inventory.document.pages
@@ -475,9 +469,16 @@ def _render_broker_review(result: PipelineResult) -> str:
     ):
         lines.extend(("", "No material changes found."))
     elif result.run_status is RunStatus.COMPLETE_WITH_WARNINGS:
-        lines.extend(("", "No verified material findings are available; review run warnings before disposition."))
+        lines.extend(
+            (
+                "",
+                "No verified material findings are available; review run warnings before disposition.",
+            )
+        )
     else:
-        lines.extend(("", "No verified material findings are available because the run is incomplete."))
+        lines.extend(
+            ("", "No verified material findings are available because the run is incomplete.")
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -536,9 +537,7 @@ def _evidence_pages(finding: AssessedFinding, result: PipelineResult) -> str:
             if evidence is None:
                 continue
             printed = f", printed {evidence.printed_page}" if evidence.printed_page else ""
-            entries.append(
-                f"{side} {evidence.source_filename} p. {evidence.pdf_page}{printed}"
-            )
+            entries.append(f"{side} {evidence.source_filename} p. {evidence.pdf_page}{printed}")
     return "; ".join(entries) or "none cited"
 
 

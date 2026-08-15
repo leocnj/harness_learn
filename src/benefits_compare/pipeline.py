@@ -40,8 +40,7 @@ STAGE_ORDER = (
 
 
 class PreflightRunner(AssessmentRunner, Protocol):
-    def preflight(self) -> GeminiPreflight:
-        ...
+    def preflight(self) -> GeminiPreflight: ...
 
 
 def run_comparison(
@@ -177,7 +176,9 @@ def run_comparison(
         ingest_status = (
             RunStatus.INCOMPLETE
             if not old_document.complete or not new_document.complete
-            else RunStatus.COMPLETE_WITH_WARNINGS if ingest_warnings else RunStatus.COMPLETE
+            else RunStatus.COMPLETE_WITH_WARNINGS
+            if ingest_warnings
+            else RunStatus.COMPLETE
         )
         _record_stage(
             stages,
@@ -185,7 +186,9 @@ def run_comparison(
             "ingest",
             ingest_status,
             warnings=ingest_warnings,
-            error_code="required_coverage_missing" if ingest_status is RunStatus.INCOMPLETE else None,
+            error_code="required_coverage_missing"
+            if ingest_status is RunStatus.INCOMPLETE
+            else None,
             snapshot={
                 "old_pages": old_document.page_count,
                 "new_pages": new_document.page_count,
@@ -235,7 +238,9 @@ def run_comparison(
         inventory_warnings = _inventory_warnings(old_inventory, "old") + _inventory_warnings(
             new_inventory, "new"
         )
-        inventory_incomplete = not old_inventory.document.complete or not new_inventory.document.complete
+        inventory_incomplete = (
+            not old_inventory.document.complete or not new_inventory.document.complete
+        )
         _record_stage(
             stages,
             recovery_dir,
@@ -243,7 +248,9 @@ def run_comparison(
             (
                 RunStatus.INCOMPLETE
                 if inventory_incomplete
-                else RunStatus.COMPLETE_WITH_WARNINGS if inventory_warnings else RunStatus.COMPLETE
+                else RunStatus.COMPLETE_WITH_WARNINGS
+                if inventory_warnings
+                else RunStatus.COMPLETE
             ),
             warnings=tuple(inventory_warnings),
             error_code="required_coverage_missing" if inventory_incomplete else None,
@@ -274,7 +281,9 @@ def run_comparison(
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             error_code = _stage_error_code("align", exc)
             failures.append(_failure("align", error_code))
-            _record_stage(stages, recovery_dir, "align", RunStatus.INCOMPLETE, error_code=error_code)
+            _record_stage(
+                stages, recovery_dir, "align", RunStatus.INCOMPLETE, error_code=error_code
+            )
             return _write_incomplete_report(
                 request,
                 stages,
@@ -327,7 +336,9 @@ def run_comparison(
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             error_code = _stage_error_code("assess", exc)
             failures.append(_failure("assess", error_code))
-            _record_stage(stages, recovery_dir, "assess", RunStatus.INCOMPLETE, error_code=error_code)
+            _record_stage(
+                stages, recovery_dir, "assess", RunStatus.INCOMPLETE, error_code=error_code
+            )
             return _write_incomplete_report(
                 request,
                 stages,
@@ -350,11 +361,15 @@ def run_comparison(
             (
                 RunStatus.INCOMPLETE
                 if not assessment.complete
-                else RunStatus.COMPLETE_WITH_WARNINGS if assessment_warnings else RunStatus.COMPLETE
+                else RunStatus.COMPLETE_WITH_WARNINGS
+                if assessment_warnings
+                else RunStatus.COMPLETE
             ),
             warnings=assessment_warnings,
             error_code=(
-                next((packet.error_code for packet in assessment.packets if packet.error_code), None)
+                next(
+                    (packet.error_code for packet in assessment.packets if packet.error_code), None
+                )
                 if not assessment.complete
                 else None
             ),
@@ -369,7 +384,9 @@ def run_comparison(
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             error_code = _stage_error_code("verify", exc)
             failures.append(_failure("verify", error_code))
-            _record_stage(stages, recovery_dir, "verify", RunStatus.INCOMPLETE, error_code=error_code)
+            _record_stage(
+                stages, recovery_dir, "verify", RunStatus.INCOMPLETE, error_code=error_code
+            )
             return _write_incomplete_report(
                 request,
                 stages,

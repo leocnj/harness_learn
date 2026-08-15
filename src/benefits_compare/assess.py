@@ -902,8 +902,7 @@ def _repair_packet(
         else:
             high = middle - 1
     compact_rubric = (
-        f"{rubric_prefix}{validation_errors[:low]}{response_prefix}"
-        f"{_REPAIR_TRUNCATION_MARKER}"
+        f"{rubric_prefix}{validation_errors[:low]}{response_prefix}{_REPAIR_TRUNCATION_MARKER}"
     )
     if fits(compact_rubric):
         return packet_for(compact_rubric)

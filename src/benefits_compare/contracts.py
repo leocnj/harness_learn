@@ -184,9 +184,8 @@ class SectionAlignment(FrozenContract):
     def validate_disposition(self) -> SectionAlignment:
         if self.old_section_id is None and self.new_section_id is None:
             raise ValueError("at least one section identifier is required")
-        if (
-            self.status in {AlignmentStatus.MATCHED, AlignmentStatus.AMBIGUOUS}
-            and (self.old_section_id is None or self.new_section_id is None)
+        if self.status in {AlignmentStatus.MATCHED, AlignmentStatus.AMBIGUOUS} and (
+            self.old_section_id is None or self.new_section_id is None
         ):
             raise ValueError("matched and ambiguous alignments require both section identifiers")
         if self.status is AlignmentStatus.OLD_ONLY and self.new_section_id is not None:

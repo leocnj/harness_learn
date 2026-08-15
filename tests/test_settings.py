@@ -43,9 +43,7 @@ def test_settings_allow_bounded_runtime_overrides() -> None:
         "GOOGLE_CLOUD_PROJECT_ID",
     ],
 )
-def test_api_credentials_are_rejected(
-    monkeypatch: pytest.MonkeyPatch, env_name: str
-) -> None:
+def test_api_credentials_are_rejected(monkeypatch: pytest.MonkeyPatch, env_name: str) -> None:
     for name in (
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",

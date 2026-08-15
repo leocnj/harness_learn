@@ -130,9 +130,14 @@ from benefits_compare.contracts import EvidenceRef, Materiality, RunStatus
 def test_evidence_rejects_nonpositive_pdf_page() -> None:
     try:
         EvidenceRef(
-            evidence_id="ev-1", source_filename="old.pdf", source_sha256="a" * 64,
-            pdf_page=0, section_path=("Medical",), excerpt="$500",
-            extraction_method="pdfplumber:text", table_context=None,
+            evidence_id="ev-1",
+            source_filename="old.pdf",
+            source_sha256="a" * 64,
+            pdf_page=0,
+            section_path=("Medical",),
+            excerpt="$500",
+            extraction_method="pdfplumber:text",
+            table_context=None,
         )
     except ValueError:
         return
@@ -275,7 +280,9 @@ class HarnessSettings:
         values = os.environ if env is None else env
         blocked = tuple(name for name in PROHIBITED_AUTH_VARS if values.get(name))
         if blocked:
-            raise ConfigurationError(f"Prohibited Gemini authentication variables: {', '.join(blocked)}")
+            raise ConfigurationError(
+                f"Prohibited Gemini authentication variables: {', '.join(blocked)}"
+            )
         return cls(
             gemini_executable=values.get("BENEFITS_COMPARE_GEMINI_BIN", "gemini"),
             gemini_model=values.get("BENEFITS_COMPARE_MODEL", "gemini-3.5-flash"),
@@ -296,11 +303,14 @@ def test_explicit_public_pair_is_approved(tmp_path: Path) -> None:
     assert result.input_hashes.keys() == {"old", "new"}
 
 
-@pytest.mark.parametrize("text", [
-    "SSN 123-45-6789",
-    "Patient: Jane Example Date of Birth: 01/02/1980",
-    "Member ID: ABC123456 Claim diagnosis: diabetes",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "SSN 123-45-6789",
+        "Patient: Jane Example Date of Birth: 01/02/1980",
+        "Member ID: ABC123456 Claim diagnosis: diabetes",
+    ],
+)
 def test_high_risk_member_data_is_rejected(tmp_path: Path, text: str) -> None:
     old, new = write_text_pdfs(tmp_path, text, "public plan summary")
     result = inspect_inputs(old, new, DataClassification.APPROVED_INTERNAL)
@@ -317,8 +327,12 @@ def inspect_inputs(old: Path, new: Path, classification: DataClassification) -> 
     paths = {"old": old.resolve(strict=True), "new": new.resolve(strict=True)}
     hashes = {side: sha256_file(path) for side, path in paths.items()}
     reasons = validate_pdf_pair(paths, hashes) + scan_high_risk_content(paths)
-    return InputApproval(approved=not reasons, classification=classification,
-                         input_hashes=hashes, blocking_reasons=tuple(reasons))
+    return InputApproval(
+        approved=not reasons,
+        classification=classification,
+        input_hashes=hashes,
+        blocking_reasons=tuple(reasons),
+    )
 ```
 
 - [ ] **Step 6: Run focused tests**
@@ -381,11 +395,18 @@ Use pypdf for encryption/page/image-object checks and pdfplumber for words, font
 def extract_pdf(path: Path) -> DocumentArtifact:
     digest = sha256_file(path)
     with pdfplumber.open(path) as pdf:
-        pages = tuple(_extract_page(page, digest, index + 1) for index, page in enumerate(pdf.pages))
+        pages = tuple(
+            _extract_page(page, digest, index + 1) for index, page in enumerate(pdf.pages)
+        )
     complete = all(page.extraction_status is not ExtractionStatus.IMAGE_ONLY for page in pages)
-    return DocumentArtifact(source_path=path, source_filename=path.name,
-                            source_sha256=digest, page_count=len(pages),
-                            pages=pages, complete=complete)
+    return DocumentArtifact(
+        source_path=path,
+        source_filename=path.name,
+        source_sha256=digest,
+        page_count=len(pages),
+        pages=pages,
+        complete=complete,
+    )
 ```
 
 - [ ] **Step 5: Add extraction-warning cases**
@@ -434,8 +455,10 @@ def test_table_fact_keeps_plan_tier_network_and_population() -> None:
     inventory = build_inventory(medical_summary_artifact())
     fact = next(f for f in inventory.facts if f.normalized_value == "2250 USD")
     assert fact.context == {
-        "plan": "HDHP 2250", "provision": "annual deductible",
-        "network": "in-network", "population": "team member only",
+        "plan": "HDHP 2250",
+        "provision": "annual deductible",
+        "network": "in-network",
+        "population": "team member only",
     }
 ```
 
@@ -594,8 +617,13 @@ Encode deterministic lower bounds, not final model judgments:
 ```python
 RULES = (
     Rule(tags={"coverage_removed", "eligibility_loss", "plan_removed"}, floor=Materiality.CRITICAL),
-    Rule(tags={"premium", "deductible", "coinsurance", "oop_max", "network", "funding_reduction"}, floor=Materiality.HIGH),
-    Rule(tags={"contribution_limit", "incentive", "procedure", "rollover"}, floor=Materiality.MEDIUM),
+    Rule(
+        tags={"premium", "deductible", "coinsurance", "oop_max", "network", "funding_reduction"},
+        floor=Materiality.HIGH,
+    ),
+    Rule(
+        tags={"contribution_limit", "incentive", "procedure", "rollover"}, floor=Materiality.MEDIUM
+    ),
     Rule(tags={"contact", "url", "vendor_rename"}, floor=Materiality.LOW),
 )
 ```
@@ -674,7 +702,9 @@ def test_runner_uses_flash_json_no_extensions_and_policy(fake_subprocess) -> Non
     assert ["--extensions", "none"] == argv_slice(argv, "--extensions", 2)
     assert "--policy" in argv and "--session-id" in argv and "--skip-trust" in argv
     assert fake_subprocess.calls[0].shell is False
-    workspace_settings = json.loads(fake_subprocess.calls[0].cwd.joinpath(".gemini/settings.json").read_text())
+    workspace_settings = json.loads(
+        fake_subprocess.calls[0].cwd.joinpath(".gemini/settings.json").read_text()
+    )
     assert workspace_settings["billing"]["overageStrategy"] == "never"
     assert workspace_settings["general"]["plan"]["modelRouting"] is False
 
@@ -711,18 +741,30 @@ Build the subprocess argument vector directly:
 ```python
 argv = [
     settings.gemini_executable,
-    "--model", settings.gemini_model,
-    "--prompt", "Return only assessment JSON for the request supplied on stdin.",
-    "--output-format", "json",
-    "--approval-mode", "plan",
-    "--extensions", "none",
-    "--policy", str(policy_path),
-    "--session-id", str(session_id),
+    "--model",
+    settings.gemini_model,
+    "--prompt",
+    "Return only assessment JSON for the request supplied on stdin.",
+    "--output-format",
+    "json",
+    "--approval-mode",
+    "plan",
+    "--extensions",
+    "none",
+    "--policy",
+    str(policy_path),
+    "--session-id",
+    str(session_id),
     "--skip-trust",
 ]
 completed = subprocess.run(
-    argv, input=packet.model_dump_json(), text=True, shell=False,
-    cwd=temp_dir, timeout=settings.packet_timeout_seconds, capture_output=True,
+    argv,
+    input=packet.model_dump_json(),
+    text=True,
+    shell=False,
+    cwd=temp_dir,
+    timeout=settings.packet_timeout_seconds,
+    capture_output=True,
 )
 ```
 
@@ -766,7 +808,9 @@ The prompt must state: review one packet only; account for every deterministic c
 def test_packets_never_cross_top_level_benefit_sections() -> None:
     packets = build_packets(old_inventory(), new_inventory(), alignments(), candidates())
     assert all(packet.top_level_section for packet in packets)
-    assert {c.finding_id for p in packets for c in p.candidates} == {c.finding_id for c in candidates()}
+    assert {c.finding_id for p in packets for c in p.candidates} == {
+        c.finding_id for c in candidates()
+    }
 
 
 def test_oversized_section_splits_on_subsection_boundary() -> None:
@@ -953,7 +997,16 @@ git commit -m "feat: write broker review and audit artifacts"
 def test_pipeline_runs_stages_in_order(tmp_path: Path) -> None:
     runner = FakeGeminiRunner(valid_assessment())
     result = run_comparison(request_for_fixture_pair(tmp_path), runner)
-    assert result.stage_order == ("preflight", "ingest", "inventory", "align", "diff", "assess", "verify", "report")
+    assert result.stage_order == (
+        "preflight",
+        "ingest",
+        "inventory",
+        "align",
+        "diff",
+        "assess",
+        "verify",
+        "report",
+    )
     assert result.run_status is RunStatus.COMPLETE
 
 

@@ -13,9 +13,14 @@ class Rule:
 
 
 RULES = (
-    Rule(tags=frozenset({"coverage_removed", "eligibility_loss", "plan_removed"}), floor=Materiality.CRITICAL),
     Rule(
-        tags=frozenset({"premium", "deductible", "coinsurance", "oop_max", "network", "funding_reduction"}),
+        tags=frozenset({"coverage_removed", "eligibility_loss", "plan_removed"}),
+        floor=Materiality.CRITICAL,
+    ),
+    Rule(
+        tags=frozenset(
+            {"premium", "deductible", "coinsurance", "oop_max", "network", "funding_reduction"}
+        ),
         floor=Materiality.HIGH,
     ),
     Rule(
@@ -55,18 +60,23 @@ def baseline_materiality(candidate: CandidateFinding) -> Materiality:
         absolute_delta = _absolute_delta(candidate.old_value, candidate.new_value)
         direction = _direction(candidate.old_value, candidate.new_value)
         category = _benefit_context(candidate.benefit_category)
-        adverse_direction = (
-            category == "employee_cost" and direction > 0
-        ) or (category == "employer_funding" and direction < 0)
+        adverse_direction = (category == "employee_cost" and direction > 0) or (
+            category == "employer_funding" and direction < 0
+        )
         meaningful_change = delta >= 0.10 or absolute_delta >= 100
         if adverse_direction and meaningful_change:
             result = Materiality.HIGH
         elif (
-            adverse_direction and _broad_population(candidate.affected_population)
-        ) or meaningful_change or _broad_population(candidate.affected_population):
+            (adverse_direction and _broad_population(candidate.affected_population))
+            or meaningful_change
+            or _broad_population(candidate.affected_population)
+        ):
             result = Materiality.MEDIUM
 
-    if result is Materiality.LOW and candidate.change_type in {ChangeType.ADDED, ChangeType.REMOVED}:
+    if result is Materiality.LOW and candidate.change_type in {
+        ChangeType.ADDED,
+        ChangeType.REMOVED,
+    }:
         result = Materiality.MEDIUM
 
     return result
@@ -127,7 +137,10 @@ def _benefit_context(value: str) -> str:
 def _numbers(value: str | None) -> list[float]:
     if value is None:
         return []
-    currency = [float(item.replace("$", "").replace(",", "").strip()) for item in _CURRENCY_PATTERN.findall(value)]
+    currency = [
+        float(item.replace("$", "").replace(",", "").strip())
+        for item in _CURRENCY_PATTERN.findall(value)
+    ]
     if currency:
         return currency
     return [float(item) for item in _PERCENT_PATTERN.findall(value)]

@@ -99,7 +99,10 @@ def _artifacts_written(result: PipelineResult) -> bool:
     paths = result.metadata.get("artifact_paths")
     if not isinstance(paths, Mapping):
         return False
-    return all(isinstance(paths.get(key), str) and paths[key] for key in ("findings", "broker_review", "run", "evidence"))
+    return all(
+        isinstance(paths.get(key), str) and paths[key]
+        for key in ("findings", "broker_review", "run", "evidence")
+    )
 
 
 def _print_artifact_paths(result: PipelineResult) -> None:

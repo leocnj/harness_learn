@@ -130,7 +130,15 @@ MODEL_FIELDS = {
         "model_packet_ids",
         "verification_notes",
     ),
-    PacketResult: ("packet_id", "complete", "findings", "error_code", "warnings", "session_id", "stats"),
+    PacketResult: (
+        "packet_id",
+        "complete",
+        "findings",
+        "error_code",
+        "warnings",
+        "session_id",
+        "stats",
+    ),
     AssessmentBatch: ("packets", "findings", "complete"),
     VerificationIssue: ("code", "finding_id", "severity", "message"),
     CoverageLedger: (

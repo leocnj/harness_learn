@@ -243,6 +243,7 @@ def test_atomic_snapshot_cleanup_rethrows_keyboard_interrupt(
     if interrupt_phase == "fsync":
         monkeypatch.setattr(pipeline_module.os, "fsync", interrupt)
     else:
+
         def interrupt_replace(_source: Path, _destination: Path) -> None:
             raise KeyboardInterrupt
 
