@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import benefits_compare.pipeline as pipeline_module
 from benefits_compare.contracts import (
     AssessmentPacket,
     ComparisonRequest,
@@ -152,6 +153,47 @@ def test_input_rejection_precedes_output_artifacts(tmp_path: Path) -> None:
     assert result.stages[0].error_code == "input_rejected"
     assert runner.calls == []
     assert not output.exists()
+    recovery_dir = Path(result.metadata["recovery_dir"])
+    assert recovery_dir.is_dir()
+    assert recovery_dir != output
+    assert result.metadata["failures"] == [{"stage": "preflight", "error_code": "input_rejected"}]
+
+
+@pytest.mark.parametrize(
+    "preflight",
+    (
+        GeminiPreflight(
+            complete=False,
+            executable=None,
+            version=None,
+            model="gemini-3.5-flash",
+            error_code="executable_not_found",
+        ),
+        GeminiPreflight(
+            complete=True,
+            executable="/usr/local/bin/gemini",
+            version="0.46.0",
+            model="gemini-3.5-pro",
+            error_code=None,
+        ),
+    ),
+    ids=("failed", "model-mismatch"),
+)
+def test_failed_preflight_does_not_create_requested_output(
+    tmp_path: Path, preflight: GeminiPreflight
+) -> None:
+    request = request_for_fixture_pair(tmp_path)
+
+    result = run_comparison(request, FakeGeminiRunner(valid_assessment, preflight=preflight))
+
+    assert result.run_status is RunStatus.INCOMPLETE
+    assert result.stages[-1].name == "preflight"
+    assert result.stages[-1].error_code in {"executable_not_found", "model_mismatch"}
+    assert not Path(request.output).exists()
+    assert "artifact_paths" not in result.metadata
+    recovery_dir = Path(result.metadata["recovery_dir"])
+    assert recovery_dir.is_dir()
+    assert list(recovery_dir.glob("*.json"))
 
 
 def test_stage_snapshots_are_recoverable_and_safe(tmp_path: Path) -> None:
@@ -187,3 +229,27 @@ def test_keyboard_interrupt_writes_incomplete_recovery_metadata(
     metadata = recovery_dirs[0] / "incomplete.json"
     assert metadata.is_file()
     assert json.loads(metadata.read_text())["run_status"] == "incomplete"
+
+
+@pytest.mark.parametrize("interrupt_phase", ("fsync", "replace"))
+def test_atomic_snapshot_cleanup_rethrows_keyboard_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt_phase: str
+) -> None:
+    target = tmp_path / "snapshot.json"
+
+    def interrupt(_descriptor: int) -> None:
+        raise KeyboardInterrupt
+
+    if interrupt_phase == "fsync":
+        monkeypatch.setattr(pipeline_module.os, "fsync", interrupt)
+    else:
+        def interrupt_replace(_source: Path, _destination: Path) -> None:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(Path, "replace", interrupt_replace)
+
+    with pytest.raises(KeyboardInterrupt):
+        pipeline_module._write_json_atomic(target, {"stage": "verify"})
+
+    assert not list(tmp_path.glob("*.tmp"))
+    assert not list(tmp_path.glob(".*.tmp"))
