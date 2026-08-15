@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
-from typing import Mapping
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from packaging.version import Version
 
@@ -29,7 +29,7 @@ class ConfigurationError(ValueError):
 class HarnessSettings:
     gemini_executable: str = "gemini"
     gemini_model: str = PINNED_GEMINI_MODEL
-    minimum_gemini_version: Version = Version("0.46.0")
+    minimum_gemini_version: Version = field(default_factory=lambda: Version("0.46.0"))
     allow_paid_overage: bool = False
     packet_timeout_seconds: int = 180
     max_packet_attempts: int = 2
@@ -53,10 +53,18 @@ class HarnessSettings:
             gemini_executable=values.get("BENEFITS_COMPARE_GEMINI_BIN", "gemini"),
             gemini_model=gemini_model,
             packet_timeout_seconds=_parse_bounded_int(
-                values, "BENEFITS_COMPARE_TIMEOUT", default=180, minimum=TIMEOUT_MIN_SECONDS, maximum=TIMEOUT_MAX_SECONDS
+                values,
+                "BENEFITS_COMPARE_TIMEOUT",
+                default=180,
+                minimum=TIMEOUT_MIN_SECONDS,
+                maximum=TIMEOUT_MAX_SECONDS,
             ),
             max_packet_attempts=_parse_bounded_int(
-                values, "BENEFITS_COMPARE_ATTEMPTS", default=2, minimum=ATTEMPTS_MIN, maximum=ATTEMPTS_MAX
+                values,
+                "BENEFITS_COMPARE_ATTEMPTS",
+                default=2,
+                minimum=ATTEMPTS_MIN,
+                maximum=ATTEMPTS_MAX,
             ),
         )
 

@@ -77,7 +77,10 @@ def test_markdown_is_deterministic_ordered_and_carries_required_notices(tmp_path
     assert first.index("### High finding") < first.index("### Medium finding")
     assert first.index("### Medium finding") < first.index("### Low finding")
     assert "> Internal broker review only. Confirm every finding before external reuse." in first
-    assert "> Benefits booklets are summaries; governing plan documents control where they differ." in first
+    assert (
+        "> Benefits booklets are summaries; governing plan documents control where they differ."
+        in first
+    )
     assert "Old value:" in first
     assert "New value:" in first
     assert "Affected population:" in first
@@ -101,7 +104,9 @@ def test_nonmaterial_candidates_stay_in_json_and_markdown_escapes_excerpts(
 
     assert "nonmaterial-only" in findings_text
     nonmaterial = next(
-        record for record in findings_payload["findings"] if record["finding_id"] == "nonmaterial-only"
+        record
+        for record in findings_payload["findings"]
+        if record["finding_id"] == "nonmaterial-only"
     )
     assert nonmaterial["materiality"] is None
     assert nonmaterial["evidence_status"] is None
@@ -225,7 +230,9 @@ def test_markdown_escapes_links_html_backticks_and_headings_in_evidence(
     tmp_path: Path,
 ) -> None:
     result = material_result()
-    unsafe_excerpt = "[phish](https://evil.example) <script>alert('x')</script> `code` # heading\n$600"
+    unsafe_excerpt = (
+        "[phish](https://evil.example) <script>alert('x')</script> `code` # heading\n$600"
+    )
     evidence = result.new_inventory.evidence[0].model_copy(update={"excerpt": unsafe_excerpt})
     new_inventory = result.new_inventory.model_copy(update={"evidence": (evidence,)})
     finding = result.verification.findings[0].model_copy(
@@ -255,8 +262,7 @@ def test_context_aware_json_preserves_benefit_text_and_redacts_nested_credential
 ) -> None:
     result = material_result()
     benefit_text = (
-        "Token=10 visits; Response: covered; authToken=auth-secret; "
-        "GEMINI_API_KEY=gemini-secret"
+        "Token=10 visits; Response: covered; authToken=auth-secret; GEMINI_API_KEY=gemini-secret"
     )
     evidence = result.new_inventory.evidence[0].model_copy(update={"excerpt": benefit_text})
     fact = result.new_inventory.facts[0].model_copy(
@@ -285,9 +291,7 @@ def test_context_aware_json_preserves_benefit_text_and_redacts_nested_credential
             "verification_notes": ("response: raw-model-secret",),
         }
     )
-    stage = result.stages[0].model_copy(
-        update={"warnings": ("response: raw-model-secret",)}
-    )
+    stage = result.stages[0].model_copy(update={"warnings": ("response: raw-model-secret",)})
     result = result.model_copy(
         update={
             "new_inventory": new_inventory,
@@ -391,9 +395,7 @@ def test_client_and_environment_credentials_are_absent_from_findings_and_markdow
     result = material_result()
     evidence = result.new_inventory.evidence[0].model_copy(update={"excerpt": evidence_text})
     fact = result.new_inventory.facts[0].model_copy(update={"raw_value": evidence_text})
-    finding = result.verification.findings[0].model_copy(
-        update={"broker_impact": credential_text}
-    )
+    finding = result.verification.findings[0].model_copy(update={"broker_impact": credential_text})
     result = result.model_copy(
         update={
             "new_inventory": result.new_inventory.model_copy(
@@ -405,9 +407,7 @@ def test_client_and_environment_credentials_are_absent_from_findings_and_markdow
 
     paths = write_artifacts(result, tmp_path)
     findings = Path(paths.findings).read_text()
-    evidence_json = "\n".join(
-        path.read_text() for path in Path(paths.evidence).glob("*.json")
-    )
+    evidence_json = "\n".join(path.read_text() for path in Path(paths.evidence).glob("*.json"))
     markdown = Path(paths.broker_review).read_text()
 
     for secret in (

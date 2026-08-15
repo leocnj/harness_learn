@@ -26,9 +26,7 @@ from benefits_compare.diff import detect_changes
 
 _SPACE_PATTERN = re.compile(r"\s+")
 _FOOTNOTE_PATTERN = re.compile(r"\s*(?:\[\d+\]|\(\d+\)|\b\d+[).])\s*")
-_DATE_PATTERN = re.compile(
-    r"\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})\b"
-)
+_DATE_PATTERN = re.compile(r"\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})\b")
 _NUMERIC_TOKEN_PATTERN = re.compile(
     r"(?P<currency>\$\s*\d+(?:,\d{3})*(?:\.\d+)?|\d+(?:,\d{3})*(?:\.\d+)?\s*(?:usd|dollars?))"
     r"|(?P<percent>\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|percent))"
@@ -200,9 +198,7 @@ def _verify_finding(
             _issue("conflicting_evidence", finding, "finding evidence is marked conflicting")
         )
     elif finding.evidence_status is EvidenceStatus.PARTIAL:
-        issues.append(
-            _issue("partial_evidence", finding, "finding evidence is marked partial")
-        )
+        issues.append(_issue("partial_evidence", finding, "finding evidence is marked partial"))
 
     if finding.change_type in _CHANGE_WITH_OLD_SUPPORT:
         issues.extend(
@@ -228,8 +224,7 @@ def _verify_finding(
         )
 
     if finding.change_type in {ChangeType.ADDED, ChangeType.REMOVED} and not any(
-        _matches_absence_candidate(finding, candidate)
-        for candidate in deterministic_candidates
+        _matches_absence_candidate(finding, candidate) for candidate in deterministic_candidates
     ):
         issues.append(
             _issue(
@@ -279,9 +274,7 @@ def _verify_side_support(
 
     evidence_items = tuple(evidence[evidence_id] for evidence_id in evidence_ids)
     linked_facts = tuple(
-        fact
-        for evidence_id in evidence_ids
-        for fact in facts.get(evidence_id, ())
+        fact for evidence_id in evidence_ids for fact in facts.get(evidence_id, ())
     )
     cited_table_evidence_ids = {
         item.evidence_id for item in evidence_items if item.table_context is not None
@@ -290,8 +283,7 @@ def _verify_side_support(
         fact_evidence_id
         for fact in linked_facts
         for fact_evidence_id in fact.evidence_ids
-        if fact_evidence_id in evidence
-        and evidence[fact_evidence_id].table_context is not None
+        if fact_evidence_id in evidence and evidence[fact_evidence_id].table_context is not None
     }
     if linked_table_evidence_ids and not cited_table_evidence_ids.intersection(
         linked_table_evidence_ids
@@ -334,10 +326,7 @@ def _value_supported(
     evidence: Iterable[EvidenceRef],
     facts: Iterable[BenefitFact],
 ) -> bool:
-    support_candidates: list[tuple[str, str]] = [
-        (item.excerpt, item.excerpt)
-        for item in evidence
-    ]
+    support_candidates: list[tuple[str, str]] = [(item.excerpt, item.excerpt) for item in evidence]
     for fact in facts:
         fact_context = " ".join((fact.context, *fact.qualifiers))
         support_candidates.extend(
@@ -447,13 +436,7 @@ def _coverage_ledger(
         sorted(packet.packet_id for packet in batch.packets if not packet.complete)
     )
     source_pages = tuple(
-        sorted(
-            {
-                page.pdf_page
-                for inventory in (old, new)
-                for page in inventory.document.pages
-            }
-        )
+        sorted({page.pdf_page for inventory in (old, new) for page in inventory.document.pages})
     )
     processed_pages = tuple(
         sorted(
@@ -468,7 +451,11 @@ def _coverage_ledger(
     return CoverageLedger(
         source_pages=source_pages,
         processed_pages=processed_pages,
-        section_ids=tuple(sorted({section.section_id for inventory in (old, new) for section in inventory.sections})),
+        section_ids=tuple(
+            sorted(
+                {section.section_id for inventory in (old, new) for section in inventory.sections}
+            )
+        ),
         aligned_section_ids=tuple(aligned_section_ids),
         candidate_ids=tuple(candidate_ids),
         assessed_candidate_ids=tuple(assessed_candidate_ids),
@@ -520,10 +507,12 @@ def _coverage_issues(
     alignment_values = tuple(alignments)
     issues: list[VerificationIssue] = []
     for inventory in (old, new):
-        document_warning_requires_coverage = _warning_requires_coverage(
-            inventory.document.warnings
-        )
-        if not inventory.document.complete or inventory.warnings or document_warning_requires_coverage:
+        document_warning_requires_coverage = _warning_requires_coverage(inventory.document.warnings)
+        if (
+            not inventory.document.complete
+            or inventory.warnings
+            or document_warning_requires_coverage
+        ):
             issues.append(
                 VerificationIssue(
                     code="incomplete_inventory",
@@ -615,9 +604,7 @@ def _coverage_issues(
         packet_finding_ids = tuple(finding.finding_id for finding in packet.findings)
         for warning in packet.warnings:
             finding_context = (
-                f"; findings: {', '.join(packet_finding_ids)}"
-                if packet_finding_ids
-                else ""
+                f"; findings: {', '.join(packet_finding_ids)}" if packet_finding_ids else ""
             )
             issues.append(
                 VerificationIssue(
@@ -649,8 +636,7 @@ def _coverage_issues(
         )
 
     has_benefit_content = any(
-        _alignment_has_benefit(old, new, alignment)
-        for alignment in alignment_values
+        _alignment_has_benefit(old, new, alignment) for alignment in alignment_values
     )
     if (not batch.packets and has_benefit_content) or (
         batch.packets and not batch.findings and deterministic_candidates
@@ -665,7 +651,9 @@ def _coverage_issues(
         )
 
     for alignment in alignment_values:
-        if alignment.status is AlignmentStatus.AMBIGUOUS and _alignment_has_benefit(old, new, alignment):
+        if alignment.status is AlignmentStatus.AMBIGUOUS and _alignment_has_benefit(
+            old, new, alignment
+        ):
             issues.append(
                 VerificationIssue(
                     code="unresolved_alignment",
@@ -674,9 +662,10 @@ def _coverage_issues(
                     message=f"benefit-bearing alignment {alignment.alignment_id} is ambiguous",
                 )
             )
-        if alignment.status in {AlignmentStatus.OLD_ONLY, AlignmentStatus.NEW_ONLY} and _alignment_has_benefit(
-            old, new, alignment
-        ):
+        if alignment.status in {
+            AlignmentStatus.OLD_ONLY,
+            AlignmentStatus.NEW_ONLY,
+        } and _alignment_has_benefit(old, new, alignment):
             expected_change = (
                 ChangeType.REMOVED
                 if alignment.status is AlignmentStatus.OLD_ONLY
@@ -937,8 +926,7 @@ def _qualifiers_compatible(
     candidate: dict[str, set[str]],
 ) -> bool:
     return all(
-        values.issubset(candidate.get(dimension, set()))
-        for dimension, values in expected.items()
+        values.issubset(candidate.get(dimension, set())) for dimension, values in expected.items()
     )
 
 
@@ -948,9 +936,7 @@ def _numeric_signature(value: str) -> tuple[bool, tuple[tuple[str, str], ...]] |
     for match in _DATE_PATTERN.finditer(value):
         date_spans.append((match.start(), match.end()))
         date_unit = _date_context_unit(value, match)
-        values.append(
-            (match.start(), (f"date:{date_unit}", _normalized_date(match.group(0))))
-        )
+        values.append((match.start(), (f"date:{date_unit}", _normalized_date(match.group(0)))))
 
     for match in _NUMERIC_TOKEN_PATTERN.finditer(value):
         if any(start <= match.start() < end for start, end in date_spans):
@@ -974,9 +960,7 @@ def _numeric_signature(value: str) -> tuple[bool, tuple[tuple[str, str], ...]] |
     if not values:
         return None
     values.sort(key=lambda item: item[0])
-    return _NEGATED_PATTERN.search(value) is not None, tuple(
-        signature for _, signature in values
-    )
+    return _NEGATED_PATTERN.search(value) is not None, tuple(signature for _, signature in values)
 
 
 def _adjacent_unit(value: str, match: re.Match[str]) -> str:

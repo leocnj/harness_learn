@@ -13,7 +13,9 @@ from benefits_compare.contracts import AssessmentPacket
 from benefits_compare.settings import HarnessSettings
 
 FIXTURES = Path(__file__).parent / "fixtures"
-POLICY = Path(__file__).parents[1] / "src" / "benefits_compare" / "resources" / "gemini-deny-tools.toml"
+POLICY = (
+    Path(__file__).parents[1] / "src" / "benefits_compare" / "resources" / "gemini-deny-tools.toml"
+)
 
 
 @dataclass
@@ -87,7 +89,9 @@ class ReadyProcess:
         if "--version" in argv:
             return subprocess.CompletedProcess(argv, 0, "0.46.0\n", "")
         if "--delete-session" in argv:
-            returncode = self.cleanup_returncodes[min(self.cleanup_count, len(self.cleanup_returncodes) - 1)]
+            returncode = self.cleanup_returncodes[
+                min(self.cleanup_count, len(self.cleanup_returncodes) - 1)
+            ]
             self.cleanup_count += 1
             return subprocess.CompletedProcess(argv, returncode, "", "cleanup failed")
         response = self.packet_stdout if kwargs.get("input") != "{}" else success_envelope()
@@ -377,7 +381,9 @@ def test_preflight_uses_version_and_no_document_probe_without_live_default_call(
     ]
 
 
-def test_preflight_rejects_prohibited_auth_environment_without_invocation(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_preflight_rejects_prohibited_auth_environment_without_invocation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     fake_process = FakeProcess("")
     monkeypatch.setenv("GEMINI_API_KEY", "secret-that-must-not-leak")
 

@@ -160,9 +160,9 @@ def _finding_matches(
         return False
     if not anchor.get("requires_old_absence_search"):
         return True
-    return bool(absence_provenance and absence_provenance.get(
-        _text(_value(finding, "finding_id")), False
-    ))
+    return bool(
+        absence_provenance and absence_provenance.get(_text(_value(finding, "finding_id")), False)
+    )
 
 
 def _findings(result: Any) -> tuple[Any, ...]:
@@ -242,10 +242,7 @@ def _section_evidence_ids(inventory: Any, section_id: str | None) -> set[str]:
     if section is None:
         return set()
     evidence_ids = set(_value(section, "evidence_ids", ()))
-    facts_by_id = {
-        _text(_value(fact, "fact_id")): fact
-        for fact in _value(inventory, "facts", ())
-    }
+    facts_by_id = {_text(_value(fact, "fact_id")): fact for fact in _value(inventory, "facts", ())}
     evidence_ids.update(
         evidence_id
         for fact_id in _value(section, "fact_ids", ())
@@ -277,9 +274,7 @@ def _absence_alignment_matches(
             elif status == AlignmentStatus.MATCHED.value:
                 alignment_evidence = _section_evidence_ids(
                     result.old_inventory, _value(alignment, "old_section_id")
-                ) | _section_evidence_ids(
-                    result.new_inventory, _value(alignment, "new_section_id")
-                )
+                ) | _section_evidence_ids(result.new_inventory, _value(alignment, "new_section_id"))
                 if "fact diff" not in {
                     _normalized(source) for source in _value(candidate, "detector_sources", ())
                 }:
@@ -303,8 +298,10 @@ def _absence_alignment_matches(
             or not all(term in alignment_terms for term in expected_terms)
         ):
             continue
-        if status == AlignmentStatus.MATCHED.value and expected_terms and not all(
-            term in alignment_terms for term in expected_terms
+        if (
+            status == AlignmentStatus.MATCHED.value
+            and expected_terms
+            and not all(term in alignment_terms for term in expected_terms)
         ):
             continue
         return True
@@ -342,9 +339,11 @@ _UNSUPPORTED_ISSUE_PREFIXES = (
 def _issue_is_unsupported(issue: VerificationIssue) -> bool:
     if issue.finding_id is None or issue.code == "packet_warning":
         return False
-    return issue.severity in {Materiality.HIGH, Materiality.CRITICAL} or issue.code.startswith(
-        _UNSUPPORTED_ISSUE_PREFIXES
-    ) or issue.code in {"ambiguous_candidate_coverage", "missing_absence_search"}
+    return (
+        issue.severity in {Materiality.HIGH, Materiality.CRITICAL}
+        or issue.code.startswith(_UNSUPPORTED_ISSUE_PREFIXES)
+        or issue.code in {"ambiguous_candidate_coverage", "missing_absence_search"}
+    )
 
 
 def _rejected_materialities(result: Any) -> dict[str, Materiality]:
@@ -357,9 +356,7 @@ def _rejected_materialities(result: Any) -> dict[str, Materiality]:
 
 def _rejected_issues(result: Any) -> tuple[VerificationIssue, ...]:
     verification = (
-        result
-        if isinstance(result, VerificationResult)
-        else getattr(result, "verification", None)
+        result if isinstance(result, VerificationResult) else getattr(result, "verification", None)
     )
     if not isinstance(verification, VerificationResult):
         return ()
@@ -452,7 +449,9 @@ def score_against_gold(sample_result: Any, gold: Mapping[str, Any]) -> Benchmark
     }
     unsupported: dict[str, int] = {
         materiality.value: sum(
-            1 for rejected in _rejected_materialities(sample_result).values() if rejected.value == materiality.value
+            1
+            for rejected in _rejected_materialities(sample_result).values()
+            if rejected.value == materiality.value
         )
         for materiality in Materiality
     }
@@ -528,7 +527,9 @@ def test_score_requires_value_population_and_page_overlap(
     gold: Mapping[str, Any],
 ) -> None:
     wrong = next(
-        finding for finding in _FIXED_SAMPLE_FINDINGS if finding.finding_id == "sample-healthcare-fsa-limit"
+        finding
+        for finding in _FIXED_SAMPLE_FINDINGS
+        if finding.finding_id == "sample-healthcare-fsa-limit"
     ).model_copy(
         update={
             "new_value": "$3,500",
@@ -546,13 +547,13 @@ def test_score_requires_value_population_and_page_overlap(
 def test_gold_is_provisional_until_sme_review(gold: Mapping[str, Any]) -> None:
     assert gold["review_status"] == "provisional_machine_assisted"
     assert "insurance SME" in gold["sme_caveat"]
-    assert {item["review_status"] for item in gold["anchors"]} == {
-        "provisional_machine_assisted"
-    }
+    assert {item["review_status"] for item in gold["anchors"]} == {"provisional_machine_assisted"}
 
 
 def _sample_paths_or_skip() -> tuple[Path, Path]:
-    missing = [str(path.relative_to(REPO_ROOT)) for path in (OLD_PDF, NEW_PDF) if not path.is_file()]
+    missing = [
+        str(path.relative_to(REPO_ROOT)) for path in (OLD_PDF, NEW_PDF) if not path.is_file()
+    ]
     if missing:
         pytest.skip(f"offline sample PDFs absent: {', '.join(missing)}")
     return OLD_PDF, NEW_PDF
@@ -1009,7 +1010,9 @@ def _sample_inventory(
 def test_contract_absence_provenance_matches_and_forged_marker_fails(
     gold: Mapping[str, Any],
 ) -> None:
-    added = next(item for item in _FIXED_SAMPLE_FINDINGS if item.finding_id == "sample-carrum-health-added")
+    added = next(
+        item for item in _FIXED_SAMPLE_FINDINGS if item.finding_id == "sample-carrum-health-added"
+    )
     valid = score_against_gold(_sample_pipeline_result((added,)), gold)
     forged = added.model_copy(update={"detector_sources": ("fact-diff",)})
     invalid = score_against_gold(_sample_pipeline_result((forged,)), gold)
@@ -1025,7 +1028,9 @@ def test_contract_absence_provenance_matches_and_forged_marker_fails(
 def test_absence_marker_without_pipeline_candidate_context_does_not_match(
     gold: Mapping[str, Any],
 ) -> None:
-    added = next(item for item in _FIXED_SAMPLE_FINDINGS if item.finding_id == "sample-carrum-health-added")
+    added = next(
+        item for item in _FIXED_SAMPLE_FINDINGS if item.finding_id == "sample-carrum-health-added"
+    )
     assessment = AssessmentBatch(packets=(), findings=(added,), complete=False)
 
     batch_metrics = score_against_gold(assessment, gold)
@@ -1056,7 +1061,9 @@ def test_scorer_rejects_non_verification_input_shapes_as_incomplete(
 def test_absence_candidate_requires_matching_structure_and_search_alignment(
     gold: Mapping[str, Any],
 ) -> None:
-    added = next(item for item in _FIXED_SAMPLE_FINDINGS if item.finding_id == "sample-carrum-health-added")
+    added = next(
+        item for item in _FIXED_SAMPLE_FINDINGS if item.finding_id == "sample-carrum-health-added"
+    )
     wrong_candidate = added.model_copy(update={"benefit_category": "funding"})
     wrong_structure = _sample_pipeline_result((added,)).model_copy(
         update={"candidates": (wrong_candidate,)}
@@ -1070,19 +1077,17 @@ def test_absence_candidate_requires_matching_structure_and_search_alignment(
         }
     )
 
-    assert "carrum-health-added" not in score_against_gold(
-        wrong_structure, gold
-    ).matched_anchor_ids
-    assert "carrum-health-added" not in score_against_gold(
-        wrong_terms, gold
-    ).matched_anchor_ids
+    assert "carrum-health-added" not in score_against_gold(wrong_structure, gold).matched_anchor_ids
+    assert "carrum-health-added" not in score_against_gold(wrong_terms, gold).matched_anchor_ids
 
 
 def test_low_packet_warning_on_accepted_finding_is_not_unsupported(
     gold: Mapping[str, Any],
 ) -> None:
     accepted = next(
-        finding for finding in _FIXED_SAMPLE_FINDINGS if finding.finding_id == "sample-hsa-contribution-limits"
+        finding
+        for finding in _FIXED_SAMPLE_FINDINGS
+        if finding.finding_id == "sample-hsa-contribution-limits"
     )
     packet = PacketResult(
         packet_id="fixed-packet",
@@ -1141,7 +1146,9 @@ def test_claimed_population_may_be_narrower_than_candidate_but_not_disjoint(
     gold: Mapping[str, Any],
 ) -> None:
     claimed = next(
-        finding for finding in _FIXED_SAMPLE_FINDINGS if finding.finding_id == "sample-carrum-health-added"
+        finding
+        for finding in _FIXED_SAMPLE_FINDINGS
+        if finding.finding_id == "sample-carrum-health-added"
     )
     broader_candidate = claimed.model_copy(
         update={"affected_population": "team member only and eligible dependents"}
@@ -1154,12 +1161,8 @@ def test_claimed_population_may_be_narrower_than_candidate_but_not_disjoint(
         update={"candidates": (disjoint_candidate,)}
     )
 
-    assert "carrum-health-added" in score_against_gold(
-        narrower_result, gold
-    ).matched_anchor_ids
-    assert "carrum-health-added" not in score_against_gold(
-        disjoint_result, gold
-    ).matched_anchor_ids
+    assert "carrum-health-added" in score_against_gold(narrower_result, gold).matched_anchor_ids
+    assert "carrum-health-added" not in score_against_gold(disjoint_result, gold).matched_anchor_ids
 
 
 def test_scorer_returns_gate_failed_metrics_for_incomplete_pipeline_or_verification(
@@ -1237,7 +1240,9 @@ def test_category_alias_matches_taxonomy_and_wrong_category_is_rejected(
     gold: Mapping[str, Any],
 ) -> None:
     medical = next(
-        finding for finding in _FIXED_SAMPLE_FINDINGS if finding.finding_id == "sample-medical-premiums"
+        finding
+        for finding in _FIXED_SAMPLE_FINDINGS
+        if finding.finding_id == "sample-medical-premiums"
     )
     matching = score_against_gold(_sample_pipeline_result((medical,)), gold)
     mismatched = medical.model_copy(update={"benefit_category": "funding"})
@@ -1315,7 +1320,9 @@ def test_live_gate_counts_verifier_rejected_claim_as_unsupported(
     gold: Mapping[str, Any],
 ) -> None:
     rejected = next(
-        finding for finding in _FIXED_SAMPLE_FINDINGS if finding.finding_id == "sample-hsa-contribution-limits"
+        finding
+        for finding in _FIXED_SAMPLE_FINDINGS
+        if finding.finding_id == "sample-hsa-contribution-limits"
     )
     result = _sample_pipeline_result(
         findings=(),

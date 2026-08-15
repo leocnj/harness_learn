@@ -604,13 +604,17 @@ def test_table_fact_cannot_be_supported_by_shared_footnote_alone() -> None:
     new_footnote = evidence("new-footnote", NEW_SHA, "[1] after deductible", None)
     old = old.model_copy(
         update={
-            "facts": (old.facts[0].model_copy(update={"evidence_ids": ("old-cell", "old-footnote")}),),
+            "facts": (
+                old.facts[0].model_copy(update={"evidence_ids": ("old-cell", "old-footnote")}),
+            ),
             "evidence": (*old.evidence, old_footnote),
         }
     )
     new = new.model_copy(
         update={
-            "facts": (new.facts[0].model_copy(update={"evidence_ids": ("new-cell", "new-footnote")}),),
+            "facts": (
+                new.facts[0].model_copy(update={"evidence_ids": ("new-cell", "new-footnote")}),
+            ),
             "evidence": (*new.evidence, new_footnote),
         }
     )
@@ -748,7 +752,9 @@ def test_omitted_deterministic_candidate_forces_incomplete_and_is_ledgered() -> 
 
     assert result.complete is False
     assert len(result.coverage.candidate_ids) == 2
-    assert len(set(result.coverage.candidate_ids) - set(result.coverage.assessed_candidate_ids)) == 1
+    assert (
+        len(set(result.coverage.candidate_ids) - set(result.coverage.assessed_candidate_ids)) == 1
+    )
     assert any(issue.code == "missing_candidate_coverage" for issue in result.issues)
 
 
@@ -943,9 +949,9 @@ def test_complete_packet_warning_is_visible_without_forcing_incomplete() -> None
     batch = no_change_batch().model_copy(
         update={
             "packets": (
-                no_change_batch().packets[0].model_copy(
-                    update={"warnings": ("schema_repair_attempted",)}
-                ),
+                no_change_batch()
+                .packets[0]
+                .model_copy(update={"warnings": ("schema_repair_attempted",)}),
             ),
         }
     )
@@ -1156,12 +1162,8 @@ def paired_two_fact_inventory() -> tuple[DocumentInventory, DocumentInventory]:
     old, new = paired_inventory(old_excerpt="$500", new_excerpt="$600")
     old_extra_evidence = evidence("old-cell-2", OLD_SHA, "$100", None)
     new_extra_evidence = evidence("new-cell-2", NEW_SHA, "$200", None)
-    old_extra_fact = make_fact(
-        "old-fact-2", "Deductible", "$100", "old-medical", "old-cell-2"
-    )
-    new_extra_fact = make_fact(
-        "new-fact-2", "Deductible", "$200", "new-medical", "new-cell-2"
-    )
+    old_extra_fact = make_fact("old-fact-2", "Deductible", "$100", "old-medical", "old-cell-2")
+    new_extra_fact = make_fact("new-fact-2", "Deductible", "$200", "new-medical", "new-cell-2")
     return (
         old.model_copy(
             update={

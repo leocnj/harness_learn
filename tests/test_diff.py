@@ -41,9 +41,7 @@ def test_premium_change_preserves_all_dimensions() -> None:
 
 
 def test_negation_change_is_emitted() -> None:
-    old, new, alignments = detect_text_change(
-        "referral is not required", "referral is required"
-    )
+    old, new, alignments = detect_text_change("referral is not required", "referral is required")
 
     [candidate] = detect_changes(old, new, alignments)
 
@@ -417,8 +415,22 @@ def inventory_generated_artifact(filename, source_sha, premium):
 
 def renumbered_equal_footnotes():
     old, new, alignments = paired_facts(
-        (("Deductible", "$500", "currency", ("footnote:embedded plans are subject to the deductible",)),),
-        (("Deductible", "$500", "currency", ("footnote:embedded plans are subject to the deductible",)),),
+        (
+            (
+                "Deductible",
+                "$500",
+                "currency",
+                ("footnote:embedded plans are subject to the deductible",),
+            ),
+        ),
+        (
+            (
+                "Deductible",
+                "$500",
+                "currency",
+                ("footnote:embedded plans are subject to the deductible",),
+            ),
+        ),
         raw_values=("$500 [1]", "$500 [2]"),
     )
     return old, new, alignments
@@ -474,7 +486,17 @@ def _paired_facts(
         complete=old_complete,
         evidence=old_evidence,
         facts=tuple(
-            make_fact("old-medical", label, value, value_type, context=_fixture_context(old_context, label), qualifiers=(qualifiers[0] if qualifiers else ()), evidence_id=f"old-{index}", raw_value=(raw_values[0] if raw_values else value), evidence_ids=old_evidence_ids)
+            make_fact(
+                "old-medical",
+                label,
+                value,
+                value_type,
+                context=_fixture_context(old_context, label),
+                qualifiers=(qualifiers[0] if qualifiers else ()),
+                evidence_id=f"old-{index}",
+                raw_value=(raw_values[0] if raw_values else value),
+                evidence_ids=old_evidence_ids,
+            )
             for index, spec in enumerate(old_specs, start=1)
             for label, value, value_type, *qualifiers in (spec,)
         ),
@@ -485,7 +507,16 @@ def _paired_facts(
         complete=new_complete,
         evidence=new_evidence,
         facts=tuple(
-            make_fact("new-medical", label, value, value_type, context=_fixture_context(new_context, label), qualifiers=(qualifiers[0] if qualifiers else ()), evidence_id=f"new-{index}", raw_value=(raw_values[1] if raw_values else value))
+            make_fact(
+                "new-medical",
+                label,
+                value,
+                value_type,
+                context=_fixture_context(new_context, label),
+                qualifiers=(qualifiers[0] if qualifiers else ()),
+                evidence_id=f"new-{index}",
+                raw_value=(raw_values[1] if raw_values else value),
+            )
             for index, spec in enumerate(new_specs, start=1)
             for label, value, value_type, *qualifiers in (spec,)
         ),
@@ -496,7 +527,9 @@ def _paired_facts(
             old_section_id="old-medical" if old_specs else None,
             new_section_id="new-medical" if new_specs else None,
             score=1.0,
-            status=AlignmentStatus.MATCHED if old_specs and new_specs else (AlignmentStatus.OLD_ONLY if old_specs else AlignmentStatus.NEW_ONLY),
+            status=AlignmentStatus.MATCHED
+            if old_specs and new_specs
+            else (AlignmentStatus.OLD_ONLY if old_specs else AlignmentStatus.NEW_ONLY),
             absence_search_terms=("document-wide",),
         ),
     )
@@ -511,22 +544,30 @@ def _paired_contextual_facts(old_specs, new_specs):
     old_sections = (make_section("old-medical", "Medical Benefits"),)
     new_sections = (make_section("new-medical", "Medical Benefits"),)
     old_facts = tuple(
-        make_fact("old-medical", label, value, value_type, context=context, evidence_id=f"old-{index}")
+        make_fact(
+            "old-medical", label, value, value_type, context=context, evidence_id=f"old-{index}"
+        )
         for index, (label, value, value_type, context) in enumerate(old_specs, start=1)
     )
     new_facts = tuple(
-        make_fact("new-medical", label, value, value_type, context=context, evidence_id=f"new-{index}")
+        make_fact(
+            "new-medical", label, value, value_type, context=context, evidence_id=f"new-{index}"
+        )
         for index, (label, value, value_type, context) in enumerate(new_specs, start=1)
     )
     old = make_inventory("old.pdf", old_sections, facts=old_facts)
     new = make_inventory("new.pdf", new_sections, facts=new_facts)
-    return old, new, (
-        SectionAlignment(
-            alignment_id="align:old-medical:new-medical",
-            old_section_id="old-medical",
-            new_section_id="new-medical",
-            score=1.0,
-            status=AlignmentStatus.MATCHED,
+    return (
+        old,
+        new,
+        (
+            SectionAlignment(
+                alignment_id="align:old-medical:new-medical",
+                old_section_id="old-medical",
+                new_section_id="new-medical",
+                score=1.0,
+                status=AlignmentStatus.MATCHED,
+            ),
         ),
     )
 
@@ -541,36 +582,70 @@ def two_section_facts():
         make_section("new-b", "Funding Benefits", category="funding"),
     )
     old_facts = (
-        make_fact("old-a", "Premium", "$606", "currency", context="plan=PPO | population=family", evidence_id="old-a-fact"),
-        make_fact("old-b", "HSA limit", "$3,000", "currency", context="plan=PPO | population=family", evidence_id="old-b-fact"),
+        make_fact(
+            "old-a",
+            "Premium",
+            "$606",
+            "currency",
+            context="plan=PPO | population=family",
+            evidence_id="old-a-fact",
+        ),
+        make_fact(
+            "old-b",
+            "HSA limit",
+            "$3,000",
+            "currency",
+            context="plan=PPO | population=family",
+            evidence_id="old-b-fact",
+        ),
     )
     new_facts = (
-        make_fact("new-a", "Premium", "$611", "currency", context="plan=PPO | population=family", evidence_id="new-a-fact"),
-        make_fact("new-b", "HSA limit", "$3,400", "currency", context="plan=PPO | population=family", evidence_id="new-b-fact"),
+        make_fact(
+            "new-a",
+            "Premium",
+            "$611",
+            "currency",
+            context="plan=PPO | population=family",
+            evidence_id="new-a-fact",
+        ),
+        make_fact(
+            "new-b",
+            "HSA limit",
+            "$3,400",
+            "currency",
+            context="plan=PPO | population=family",
+            evidence_id="new-b-fact",
+        ),
     )
     old = make_inventory("old.pdf", old_sections, facts=old_facts)
     new = make_inventory("new.pdf", new_sections, facts=new_facts)
-    return old, new, (
-        SectionAlignment(
-            alignment_id="align:old-a:new-a",
-            old_section_id="old-a",
-            new_section_id="new-a",
-            score=1.0,
-            status=AlignmentStatus.MATCHED,
-        ),
-        SectionAlignment(
-            alignment_id="align:old-b:new-b",
-            old_section_id="old-b",
-            new_section_id="new-b",
-            score=1.0,
-            status=AlignmentStatus.MATCHED,
+    return (
+        old,
+        new,
+        (
+            SectionAlignment(
+                alignment_id="align:old-a:new-a",
+                old_section_id="old-a",
+                new_section_id="new-a",
+                score=1.0,
+                status=AlignmentStatus.MATCHED,
+            ),
+            SectionAlignment(
+                alignment_id="align:old-b:new-b",
+                old_section_id="old-b",
+                new_section_id="new-b",
+                score=1.0,
+                status=AlignmentStatus.MATCHED,
+            ),
         ),
     )
 
 
 def section_change(*, added, heading, category):
     section = make_section("new-plan" if added else "old-plan", heading, category=category)
-    fact = make_fact(section.section_id, "Plan", "PPO", "vendor", evidence_id=f"{section.section_id}-fact")
+    fact = make_fact(
+        section.section_id, "Plan", "PPO", "vendor", evidence_id=f"{section.section_id}-fact"
+    )
     if added:
         old = make_inventory("old.pdf", ())
         new = make_inventory("new.pdf", (section,), facts=(fact,))
@@ -606,7 +681,9 @@ def make_inventory(filename, sections, *, facts=(), complete=True, evidence=None
     for fact in facts:
         fact_ids_by_section.setdefault(fact.section_id, []).append(fact.fact_id)
     hydrated_sections = tuple(
-        section.model_copy(update={"fact_ids": tuple(fact_ids_by_section.get(section.section_id, ()))})
+        section.model_copy(
+            update={"fact_ids": tuple(fact_ids_by_section.get(section.section_id, ()))}
+        )
         for section in sections
     )
     source_sha = SOURCE_SHA if filename.startswith("old") else "b" * 64
@@ -631,7 +708,15 @@ def make_inventory(filename, sections, *, facts=(), complete=True, evidence=None
             source_filename=filename,
             source_sha256=source_sha,
             page_count=1,
-            pages=(PageArtifact(pdf_page=1, printed_page=None, blocks=(), tables=(), extraction_status=ExtractionStatus.EMPTY),),
+            pages=(
+                PageArtifact(
+                    pdf_page=1,
+                    printed_page=None,
+                    blocks=(),
+                    tables=(),
+                    extraction_status=ExtractionStatus.EMPTY,
+                ),
+            ),
             complete=complete,
         ),
         sections=hydrated_sections,
