@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import html
 import json
 import os
+import re
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -29,19 +31,66 @@ _EVIDENCE_STATUS_ORDER = {
     EvidenceStatus.MISSING: 2,
     EvidenceStatus.COMPLETE: 3,
 }
-_SENSITIVE_KEY_PARTS = (
-    "api_key",
-    "apikey",
+_SENSITIVE_KEY_PREFIXES = (
     "access_token",
-    "refresh_token",
+    "api_key",
+    "api_token",
+    "authorization",
+    "bearer_token",
+    "client_secret",
+    "cookie",
     "credential",
-    "password",
-    "oauth",
-    "raw_response",
+    "credentials",
     "model_output",
+    "model_response",
+    "oauth",
+    "password",
     "prompt",
+    "raw_output",
+    "raw_response",
+    "refresh_token",
+    "response",
+    "secret",
 )
-_SENSITIVE_EXACT_KEYS = {"secret", "token", "authorization"}
+_SENSITIVE_EXACT_KEYS = {
+    "access_token",
+    "api_key",
+    "api_token",
+    "authorization",
+    "bearer_token",
+    "cookie",
+    "credential",
+    "credentials",
+    "model_output",
+    "model_response",
+    "oauth_token",
+    "password",
+    "prompt",
+    "raw_output",
+    "raw_response",
+    "refresh_token",
+    "response",
+    "secret",
+    "token",
+}
+_SENSITIVE_STRING_PATTERNS = (
+    re.compile(
+        r"(?i)\b(?:raw(?:[_\s-]+model)?[_\s-]+(?:response|output)|"
+        r"model[_\s-]+(?:response|output)|api[_\s-]*key|prompt|response)"
+        r"\s*[:=]\s*[^;\n]*"
+    ),
+    re.compile(
+        r"(?i)\b(?:access|refresh|api|bearer)?[_\s-]*token\s*[:=]\s*"
+        r"(?:bearer\s+)?[^,;\s]+"
+    ),
+    re.compile(
+        r"(?i)\b(?:authorization|cookie|cookies|secret|password|"
+        r"(?:[a-z0-9]+)?credentials?)"
+        r"\s*[:=]\s*(?:bearer\s+)?[^,;\s]+"
+    ),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
+)
+_DROP = object()
 _REQUIRED_WARNING_MARKERS = (
     "empty page",
     "empty extraction",
@@ -105,7 +154,8 @@ def _contained_path(root: Path, relative: str) -> Path:
 
 
 def _write_json(path: Path, payload: object) -> None:
-    text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    safe_payload = _safe_json(payload)
+    text = json.dumps(safe_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     _write_text(path, text)
 
 
@@ -462,32 +512,53 @@ def _assessment_findings(result: PipelineResult) -> tuple[AssessedFinding, ...]:
 
 
 def _model_dump(value: Any) -> dict[str, Any]:
-    return value.model_dump(mode="json")
+    dumped = _safe_json(value.model_dump(mode="json"))
+    return dumped if isinstance(dumped, dict) else {}
 
 
 def _safe_json(value: Any, *, key: str | None = None) -> Any:
     if key is not None and _is_sensitive_key(key):
-        return None
+        return _DROP
+    if hasattr(value, "model_dump") and callable(value.model_dump):
+        return _safe_json(value.model_dump(mode="json"), key=key)
     if isinstance(value, Mapping):
-        return {
-            str(item_key): safe_value
-            for item_key, item_value in value.items()
-            if (safe_value := _safe_json(item_value, key=str(item_key))) is not None
-        }
+        safe_mapping: dict[str, Any] = {}
+        for item_key, item_value in value.items():
+            safe_value = _safe_json(item_value, key=str(item_key))
+            if safe_value is not _DROP:
+                safe_mapping[str(item_key)] = safe_value
+        return safe_mapping
     if isinstance(value, (list, tuple)):
         return [_safe_json(item) for item in value]
     if isinstance(value, Path):
         return str(value)
     if hasattr(value, "value") and isinstance(value.value, str):
-        return value.value
+        return _safe_string(value.value)
+    if isinstance(value, str):
+        return _safe_string(value)
     return value
 
 
 def _is_sensitive_key(key: str) -> bool:
-    normalized = key.lower().replace("-", "_")
-    return normalized in _SENSITIVE_EXACT_KEYS or any(
-        part in normalized for part in _SENSITIVE_KEY_PARTS
+    normalized = _normalize_key(key)
+    if normalized in _SENSITIVE_EXACT_KEYS:
+        return True
+    return any(
+        normalized.startswith(f"{part}_") or normalized.endswith(f"_{part}")
+        for part in _SENSITIVE_KEY_PREFIXES
     )
+
+
+def _normalize_key(key: str) -> str:
+    separated = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key)
+    return re.sub(r"[^a-z0-9]+", "_", separated.lower()).strip("_")
+
+
+def _safe_string(value: str) -> str:
+    sanitized = value
+    for pattern in _SENSITIVE_STRING_PATTERNS:
+        sanitized = pattern.sub("[REDACTED]", sanitized)
+    return sanitized
 
 
 def _md(value: object) -> str:
@@ -495,4 +566,7 @@ def _md(value: object) -> str:
         return "—"
     text = str(value).replace("\\", "\\\\")
     text = text.replace("\r", " ").replace("\n", " ")
-    return text.replace("`", "\\`").replace("#", "\\#")
+    text = html.escape(text, quote=False).replace("`", "&#96;")
+    for character in ("[", "]", "(", ")", "*", "_", "~", "#", "|"):
+        text = text.replace(character, f"\\{character}")
+    return text
