@@ -116,7 +116,10 @@ def run_comparison(
             )
             return _preflight_result(request, stages, metadata)
 
-        metadata["versions"] = {"gemini_cli": preflight.version or "unknown"}
+        version_key = (
+            "antigravity_cli" if effective_settings.provider == "antigravity" else "gemini_cli"
+        )
+        metadata["versions"] = {version_key: preflight.version or "unknown"}
         if not preflight.complete:
             error_code = preflight.error_code or "preflight_failed"
             failures.append(_failure("preflight", error_code))
@@ -722,6 +725,7 @@ def _settings_metadata(
         "antigravity_model": settings.antigravity_model,
         "gemini_executable": settings.gemini_executable,
         "gemini_model": settings.gemini_model,
+        "minimum_antigravity_version": str(settings.minimum_antigravity_version),
         "minimum_gemini_version": str(settings.minimum_gemini_version),
         "packet_timeout_seconds": settings.packet_timeout_seconds,
         "max_packet_attempts": settings.max_packet_attempts,

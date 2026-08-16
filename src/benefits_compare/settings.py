@@ -39,6 +39,7 @@ class HarnessSettings:
     antigravity_model: str = DEFAULT_ANTIGRAVITY_MODEL
     gemini_executable: str = "gemini"
     gemini_model: str = PINNED_GEMINI_MODEL
+    minimum_antigravity_version: Version = field(default_factory=lambda: Version("1.1.4"))
     minimum_gemini_version: Version = field(default_factory=lambda: Version("0.46.0"))
     allow_paid_overage: bool = False
     packet_timeout_seconds: int = 180
@@ -63,15 +64,11 @@ class HarnessSettings:
         provider = values.get("BENEFITS_COMPARE_PROVIDER", PROVIDER_ANTIGRAVITY)
         if provider not in SUPPORTED_PROVIDERS:
             supported = ", ".join(SUPPORTED_PROVIDERS)
-            raise ConfigurationError(
-                f"BENEFITS_COMPARE_PROVIDER must be one of: {supported}"
-            )
+            raise ConfigurationError(f"BENEFITS_COMPARE_PROVIDER must be one of: {supported}")
         return cls(
             provider=provider,
             antigravity_executable=values.get("BENEFITS_COMPARE_AGY_BIN", "agy"),
-            antigravity_model=values.get(
-                "BENEFITS_COMPARE_AGY_MODEL", DEFAULT_ANTIGRAVITY_MODEL
-            ),
+            antigravity_model=values.get("BENEFITS_COMPARE_AGY_MODEL", DEFAULT_ANTIGRAVITY_MODEL),
             gemini_executable=values.get("BENEFITS_COMPARE_GEMINI_BIN", "gemini"),
             gemini_model=gemini_model,
             packet_timeout_seconds=_parse_bounded_int(

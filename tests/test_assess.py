@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from benefits_compare.assess import assess_packets, build_packets
+from benefits_compare.assess import assess_packets, build_packets, build_packets_with_skips
 from benefits_compare.contracts import (
     AlignmentStatus,
     AssessedFinding,
@@ -22,6 +22,7 @@ from benefits_compare.contracts import (
     PageArtifact,
     ReviewStatus,
     SectionAlignment,
+    SkippedAssessmentPacket,
     TableContext,
 )
 
@@ -46,6 +47,16 @@ def test_packets_never_cross_top_level_benefit_sections() -> None:
     )
 
 
+def test_packet_response_schema_places_definitions_at_document_root() -> None:
+    old, new, alignments, candidates = comparison_fixture()
+
+    packet = build_packets(old, new, alignments[:1], candidates[:1])[0]
+    schema = packet.response_schema
+
+    assert "$defs" in schema
+    assert "$defs" not in schema["properties"]["findings"]["items"]
+
+
 def test_oversized_section_splits_on_subsection_boundary() -> None:
     old, new, alignments, candidates = oversized_medical_fixture()
 
@@ -54,6 +65,28 @@ def test_oversized_section_splits_on_subsection_boundary() -> None:
     assert len(packets) > 1
     assert all(len(packet.model_dump_json()) <= 40_000 for packet in packets)
     assert all(packet.top_level_section == "coverage" for packet in packets)
+
+
+def test_oversized_indivisible_packet_is_skipped_and_reported() -> None:
+    old, new, alignments, candidates = oversized_medical_fixture()
+
+    result = build_packets_with_skips(
+        old,
+        new,
+        alignments,
+        candidates,
+        max_serialized_chars=1_000,
+    )
+
+    assert result.packets == ()
+    assert result.skipped_packets
+    assert all(isinstance(skipped, SkippedAssessmentPacket) for skipped in result.skipped_packets)
+    assert {skipped.top_level_section for skipped in result.skipped_packets} == {"coverage"}
+    assert all(
+        skipped.serialized_chars > skipped.max_serialized_chars
+        and skipped.reason == "max_serialized_chars_exceeded"
+        for skipped in result.skipped_packets
+    )
 
 
 def test_split_packet_metadata_stays_with_its_evidence_unit() -> None:
@@ -162,6 +195,23 @@ def test_malformed_response_repair_packet_is_bounded_and_keeps_context() -> None
     assert repair_packet.evidence == packet.evidence
     assert repair_packet.response_schema == packet.response_schema
     assert batch.complete is False
+
+
+def test_skipped_packets_make_assessment_batch_incomplete() -> None:
+    skipped = SkippedAssessmentPacket(
+        packet_id="packet:coverage:oversized",
+        top_level_section="coverage",
+        serialized_chars=50_000,
+        max_serialized_chars=40_000,
+        reason="max_serialized_chars_exceeded",
+    )
+
+    batch = assess_packets((), FakeRunner([]), skipped_packets=(skipped,))
+
+    assert batch.complete is False
+    assert batch.packets == ()
+    assert batch.findings == ()
+    assert batch.skipped_packets == (skipped,)
 
 
 def test_failed_repair_does_not_retain_raw_model_output_in_final_stats() -> None:

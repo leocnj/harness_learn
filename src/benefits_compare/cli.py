@@ -5,6 +5,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from benefits_compare.antigravity_cli import AntigravityCliRunner
 from benefits_compare.contracts import (
     ComparisonRequest,
     DataClassification,
@@ -13,7 +14,21 @@ from benefits_compare.contracts import (
 )
 from benefits_compare.gemini_cli import GeminiCliRunner
 from benefits_compare.pipeline import run_comparison
-from benefits_compare.settings import PINNED_GEMINI_MODEL, ConfigurationError, HarnessSettings
+from benefits_compare.settings import (
+    PINNED_GEMINI_MODEL,
+    PROVIDER_ANTIGRAVITY,
+    PROVIDER_GEMINI_CLI,
+    ConfigurationError,
+    HarnessSettings,
+)
+
+
+def build_runner(settings: HarnessSettings) -> AntigravityCliRunner | GeminiCliRunner:
+    if settings.provider == PROVIDER_ANTIGRAVITY:
+        return AntigravityCliRunner(settings)
+    if settings.provider == PROVIDER_GEMINI_CLI:
+        return GeminiCliRunner(settings)
+    raise ConfigurationError(f"Unsupported provider: {settings.provider}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -43,9 +58,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         classification=DataClassification(arguments.data_classification),
         model=arguments.model,
     )
-    runner = GeminiCliRunner(settings)
+    runner = build_runner(settings)
     try:
-        result = run_comparison(request, runner)
+        result = run_comparison(request, runner, settings)
     except (OSError, RuntimeError, TypeError, ValueError):
         print("error: comparison failed before artifacts could be written", file=sys.stderr)
         return 3

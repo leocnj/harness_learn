@@ -28,6 +28,11 @@ set `BENEFITS_COMPARE_PROVIDER=gemini-cli`. The Antigravity executable and
 display model can be overridden with `BENEFITS_COMPARE_AGY_BIN` and
 `BENEFITS_COMPARE_AGY_MODEL`.
 
+The legacy provider's `gemini --version` and `/stats model` checks are retained
+only for operators maintaining an explicitly configured legacy installation.
+The retired legacy “Sign in with Google” flow is not a supported consumer
+authentication path; use the authenticated `agy` installation above.
+
 Google sign-in is an operator setup step, not authorization to process employer
 data. A personal Mac and personal AI Pro account do not by themselves approve
 nonpublic employer documents. Obtain employer approval before selecting

@@ -303,6 +303,7 @@ def _run_payload(result: PipelineResult) -> dict[str, object]:
     failures = list(stage_failures)
 
     packets: list[dict[str, object]] = []
+    skipped_packets: list[dict[str, object]] = []
     if result.assessment is not None:
         for packet in sorted(result.assessment.packets, key=lambda item: item.packet_id):
             packets.append(
@@ -321,7 +322,10 @@ def _run_payload(result: PipelineResult) -> dict[str, object]:
             warnings.extend(f"packet {packet.packet_id}: {warning}" for warning in packet.warnings)
             if not packet.complete or packet.error_code:
                 failures.append(f"packet {packet.packet_id}: {packet.error_code or 'incomplete'}")
-    model_stats = {"packets": packets}
+        for packet in sorted(result.assessment.skipped_packets, key=lambda item: item.packet_id):
+            skipped_packets.append(_model_dump(packet))
+            failures.append(f"packet {packet.packet_id}: skipped ({packet.reason})")
+    model_stats = {"packets": packets, "skipped_packets": skipped_packets}
 
     verification_issues = result.verification.issues if result.verification is not None else ()
     for issue in verification_issues:
@@ -448,6 +452,7 @@ def _render_broker_review(result: PipelineResult) -> str:
                 f"- Assessed candidates: {len(coverage.assessed_candidate_ids)}",
                 f"- Packets: {len(coverage.packet_ids)}",
                 f"- Failed packets: {len(coverage.failed_packet_ids)}",
+                f"- Skipped packets: {len(coverage.skipped_packet_ids)}",
             )
         )
 

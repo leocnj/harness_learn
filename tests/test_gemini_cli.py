@@ -223,6 +223,7 @@ def test_runner_uses_flash_json_no_extensions_and_policy() -> None:
         "billing": {"overageStrategy": "never"},
         "general": {"plan": {"modelRouting": False}},
         "privacy": {"usageStatisticsEnabled": False},
+        "security": {"auth": {"useExternal": True}},
     }
     workspace = Path(call.kwargs["cwd"])
     assert not workspace.exists()
