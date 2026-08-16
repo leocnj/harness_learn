@@ -23,9 +23,9 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers -m 'not live_gemini'"
+addopts = "-ra --strict-markers -m 'not live_openrouter'"
 markers = [
-  "live_gemini: opt-in test that invokes the installed Gemini CLI preflight",
+  "live_openrouter: opt-in test that invokes the OpenRouter compact-fixture acceptance gate",
 ]
 
 [tool.ruff]

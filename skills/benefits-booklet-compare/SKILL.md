@@ -10,13 +10,13 @@ verification contracts, or governing plan documents.
   approved for the selected data classification.
 - Use `public` only for public documents. Use `approved-internal` only when the
   employer has approved processing the nonpublic booklet documents. A personal
-  Mac or personal AI Pro account is not employer approval.
-- Do not put credentials, prompts, or model output into shell history,
-  tickets, or client communications.
-- Use the pinned model exactly: `gemini-3.5-flash`. Do not substitute `pro`,
-  `auto`, or another model identifier.
-- Complete the interactive Google setup by selecting **Sign in with Google**,
-  then inspect `/stats model` before using the harness.
+  Mac or personal subscription is not employer approval.
+- Copy `.env.example` to `.env`, then set `OPENROUTER_API_KEY` and
+  `BENEFITS_COMPARE_OPENROUTER_MODEL` locally. Never put the key in shell
+  history, tickets, or client communications.
+- Verify the selected model's current OpenRouter chat-completions,
+  JSON-schema, pricing, routing, and retention terms before the first live
+  request. Local preflight does not guarantee credits or request acceptance.
 
 ## Exact bounded command
 
@@ -25,18 +25,23 @@ uv run benefits-compare \
   --old /path/to/old-booklet.pdf \
   --new /path/to/new-booklet.pdf \
   --output /path/to/comparison-run \
-  --data-classification approved-internal \
-  --model gemini-3.5-flash
+  --data-classification approved-internal
 ```
 
-Choose `--data-classification public` for genuinely public PDFs. The command
-requires both input paths, an output directory, an explicit classification,
-and the pinned model.
+The command requires both input paths, an output directory, and an explicit
+classification. If `--model` is supplied, it must exactly match
+`BENEFITS_COMPARE_OPENROUTER_MODEL` from `.env`. There is no model default or
+silent provider fallback.
+
+Only already-bounded assessment-packet JSON, the fixed review instruction, and
+the response schema cross the OpenRouter boundary. Source PDFs, local paths,
+credentials, full prompts, and raw provider responses do not enter runtime
+artifacts.
 
 ## Review order
 
 1. Open `run.json` first. Check `run_status`, stage failures, warnings, model
-   stats, and coverage before opening findings.
+   statistics, and coverage before opening findings.
 2. Treat `complete_with_warnings` as requiring review of every warning. Treat
    `incomplete` as a failed comparison for decision-making: do not call a
    missing section, missing candidate, missing page, or failed packet an
@@ -44,12 +49,10 @@ and the pinned model.
 3. Prioritize `Critical` and `High` findings. Then review Medium and Low
    findings and any unresolved warning or coverage issue.
 4. Open the relevant files under `evidence/` and use the cited PDF page
-   evidence to check the old and new values, table context, population, and
-   qualifiers. The operator must investigate partial and conflicting evidence;
-   partial,
+  evidence to check old and new values, table context, population, and
+  qualifiers. investigate partial and conflicting evidence; partial,
    conflicting, missing, empty, image-only, or otherwise incomplete page
-   evidence must remain unresolved until a reviewer obtains adequate source
-   support.
+   evidence must remain unresolved until a reviewer obtains adequate support.
 5. Review `broker-review.md`, then require broker confirmation for each finding
    before disposition. The generated review is internal and **not client-ready**;
    it must not be presented as a client communication or as a substitute for

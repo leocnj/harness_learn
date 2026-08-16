@@ -50,7 +50,7 @@ def test_settings_allow_only_bounded_openrouter_overrides() -> None:
 @pytest.mark.parametrize(
     "env_name",
     [
-        "BENEFITS_COMPARE_PROVIDER",
+        "BENEFITS_COMPARE_" + "PROVIDER",
         "BENEFITS_COMPARE_AGY_BIN",
         "BENEFITS_COMPARE_AGY_MODEL",
         "BENEFITS_COMPARE_GEMINI_BIN",

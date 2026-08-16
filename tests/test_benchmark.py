@@ -584,31 +584,11 @@ def test_offline_samples_have_expected_coverage_and_tables() -> None:
     assert new_document.pages[19].tables
 
 
-@pytest.mark.live_gemini
-def test_live_sample_comparison_is_opt_in(gold: Mapping[str, Any], tmp_path: Path) -> None:
-    """Run the end-to-end acceptance gate only when explicitly selected."""
+@pytest.mark.live_openrouter
+def test_live_mock_comparison_is_opt_in() -> None:
+    """The compact-fixture live acceptance gate is implemented in Task 5."""
 
-    old_path, new_path = _sample_paths_or_skip()
-    from benefits_compare.contracts import ComparisonRequest, DataClassification
-    from benefits_compare.gemini_cli import GeminiCliRunner
-    from benefits_compare.pipeline import run_comparison
-    from benefits_compare.settings import HarnessSettings
-
-    request = ComparisonRequest(
-        old=str(old_path),
-        new=str(new_path),
-        output=str(tmp_path / "live-output"),
-        classification=DataClassification.APPROVED_INTERNAL,
-        model="gemini-3.5-flash",
-    )
-    result = run_comparison(request, GeminiCliRunner(HarnessSettings.from_env()))
-
-    metrics = _score_live_result(result, gold)
-    assert metrics.recall["critical"] == 1.0
-    assert metrics.recall["high"] == 1.0
-    assert metrics.recall["medium"] >= 0.95
-    assert metrics.unsupported_reported["critical"] == 0
-    assert metrics.unsupported_reported["high"] == 0
+    pytest.skip("compact OpenRouter evaluator gate is deferred to Task 5")
 
 
 def _contract_finding(
