@@ -238,10 +238,19 @@ class PacketResult(FrozenContract):
     stats: JsonMap = Field(default_factory=dict)
 
 
+class SkippedAssessmentPacket(FrozenContract):
+    packet_id: str = Field(min_length=1)
+    top_level_section: str = Field(min_length=1)
+    serialized_chars: int = Field(ge=1)
+    max_serialized_chars: int = Field(ge=1)
+    reason: str = Field(min_length=1)
+
+
 class AssessmentBatch(FrozenContract):
     packets: tuple[PacketResult, ...]
     findings: tuple[AssessedFinding, ...]
     complete: bool
+    skipped_packets: tuple[SkippedAssessmentPacket, ...] = ()
 
 
 class VerificationIssue(FrozenContract):
@@ -260,6 +269,7 @@ class CoverageLedger(FrozenContract):
     assessed_candidate_ids: tuple[str, ...]
     packet_ids: tuple[str, ...]
     failed_packet_ids: tuple[str, ...] = ()
+    skipped_packet_ids: tuple[str, ...] = ()
 
 
 class VerificationResult(FrozenContract):

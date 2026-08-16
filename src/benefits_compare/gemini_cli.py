@@ -12,14 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from packaging.version import InvalidVersion, Version
-from pydantic import ValidationError
 
-from benefits_compare.contracts import (
-    AssessedFinding,
-    AssessmentPacket,
-    GeminiPreflight,
-    PacketResult,
-)
+from benefits_compare.assessment_result import packet_result_from_payload
+from benefits_compare.contracts import AssessmentPacket, GeminiPreflight, PacketResult
 from benefits_compare.settings import (
     PINNED_GEMINI_MODEL,
     PROHIBITED_AUTH_VARS,
@@ -31,10 +26,14 @@ ExecutableResolver = Callable[[str], str | None]
 
 PACKET_PROMPT = "Return only assessment JSON for the request supplied on stdin."
 PREFLIGHT_PROMPT = "Return only an empty JSON object."
+# Gemini CLI's session-management commands otherwise enter the interactive
+# OAuth gate before deleting a session. Model calls still refresh the selected
+# cached CLI auth after this workspace-only override is loaded.
 SETTINGS_JSON = """{
   "billing": {"overageStrategy": "never"},
   "general": {"plan": {"modelRouting": false}},
-  "privacy": {"usageStatisticsEnabled": false}
+  "privacy": {"usageStatisticsEnabled": false},
+  "security": {"auth": {"useExternal": true}}
 }
 """
 POLICY_PATH = Path(__file__).with_name("resources") / "gemini-deny-tools.toml"
@@ -512,70 +511,13 @@ def _packet_result_from_process(
             warnings=warnings,
             session_id=session_id,
         )
-    if not isinstance(inner, dict):
-        return _packet_failure(
-            packet.packet_id,
-            "malformed_inner_json",
-            warnings=warnings,
-            session_id=session_id,
-        )
-    if inner.get("packet_id") != packet.packet_id:
-        return _packet_failure(
-            packet.packet_id,
-            "packet_id_mismatch",
-            warnings=warnings,
-            session_id=session_id,
-        )
-    raw_findings = inner.get("findings")
-    if not isinstance(raw_findings, list):
-        return _packet_failure(
-            packet.packet_id,
-            "malformed_inner_schema",
-            warnings=warnings,
-            session_id=session_id,
-            stats=_schema_failure_stats(
-                outer,
-                response,
-                [{"loc": ["findings"], "msg": "Expected a JSON array.", "type": "list_type"}],
-            ),
-        )
-    try:
-        findings = tuple(AssessedFinding.model_validate(item) for item in raw_findings)
-    except ValidationError as exc:
-        return _packet_failure(
-            packet.packet_id,
-            "malformed_inner_schema",
-            warnings=warnings,
-            session_id=session_id,
-            stats=_schema_failure_stats(outer, response, _normalized_validation_errors(exc)),
-        )
-    except (TypeError, ValueError) as exc:
-        return _packet_failure(
-            packet.packet_id,
-            "malformed_inner_schema",
-            warnings=warnings,
-            session_id=session_id,
-            stats=_schema_failure_stats(
-                outer,
-                response,
-                [
-                    {
-                        "loc": ["findings"],
-                        "msg": str(exc) or "Invalid finding.",
-                        "type": "value_error",
-                    }
-                ],
-            ),
-        )
-    stats = outer.get("stats", {})
-    return PacketResult(
-        packet_id=packet.packet_id,
-        complete=True,
-        findings=findings,
-        error_code=None,
-        warnings=warnings,
+    return packet_result_from_payload(
+        inner,
+        packet,
         session_id=session_id,
-        stats=stats,
+        warnings=warnings,
+        stats=outer.get("stats", {}),
+        raw_response=response,
     )
 
 
@@ -596,22 +538,6 @@ def _packet_failure(
         session_id=session_id,
         stats={} if stats is None else stats,
     )
-
-
-def _schema_failure_stats(
-    outer: dict[str, Any],
-    raw_response: str,
-    validation_errors: list[dict[str, Any]],
-) -> dict[str, Any]:
-    stats = outer.get("stats", {})
-    normalized = dict(stats) if isinstance(stats, dict) else {}
-    normalized["validation_errors"] = validation_errors
-    normalized["raw_response"] = raw_response
-    return normalized
-
-
-def _normalized_validation_errors(exc: ValidationError) -> list[dict[str, Any]]:
-    return json.loads(json.dumps(exc.errors(), default=str))
 
 
 def _preflight_failure(

@@ -173,7 +173,12 @@ def verify_findings(
         candidate_bindings,
     )
     hard_failure = any(issue.severity in _HARD_MATERIALITIES for issue in issues)
-    complete = not hard_failure and batch.complete and not coverage.failed_packet_ids
+    complete = (
+        not hard_failure
+        and batch.complete
+        and not coverage.failed_packet_ids
+        and not coverage.skipped_packet_ids
+    )
     return VerificationResult(
         findings=tuple(accepted),
         issues=tuple(issues),
@@ -435,6 +440,7 @@ def _coverage_ledger(
     failed_packet_ids = tuple(
         sorted(packet.packet_id for packet in batch.packets if not packet.complete)
     )
+    skipped_packet_ids = tuple(sorted(packet.packet_id for packet in batch.skipped_packets))
     source_pages = tuple(
         sorted({page.pdf_page for inventory in (old, new) for page in inventory.document.pages})
     )
@@ -461,6 +467,7 @@ def _coverage_ledger(
         assessed_candidate_ids=tuple(assessed_candidate_ids),
         packet_ids=packet_ids,
         failed_packet_ids=failed_packet_ids,
+        skipped_packet_ids=skipped_packet_ids,
     )
 
 
@@ -625,6 +632,18 @@ def _coverage_issues(
                     message=f"assessment packet {packet.packet_id} is incomplete",
                 )
             )
+    for packet in batch.skipped_packets:
+        issues.append(
+            VerificationIssue(
+                code="skipped_packet",
+                finding_id=None,
+                severity=Materiality.CRITICAL,
+                message=(
+                    f"assessment packet {packet.packet_id} was skipped: {packet.reason} "
+                    f"({packet.serialized_chars} > {packet.max_serialized_chars} characters)"
+                ),
+            )
+        )
     if not batch.complete and not any(not packet.complete for packet in batch.packets):
         issues.append(
             VerificationIssue(

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from benefits_compare.cli import main
+from benefits_compare.antigravity_cli import AntigravityCliRunner
+from benefits_compare.cli import build_runner, main
 from benefits_compare.contracts import (
     AssessmentBatch,
     ComparisonRequest,
@@ -11,6 +12,7 @@ from benefits_compare.contracts import (
     RunStatus,
     StageRecord,
 )
+from benefits_compare.settings import HarnessSettings
 
 
 def valid_args(tmp_path: Path) -> list[str]:
@@ -54,6 +56,16 @@ def test_cli_requires_explicit_classification(capsys) -> None:
     captured = capsys.readouterr()
     assert code == 2
     assert "--data-classification" in captured.err
+
+
+def test_build_runner_uses_selected_provider() -> None:
+    assert isinstance(build_runner(HarnessSettings.from_env({})), AntigravityCliRunner)
+    assert (
+        build_runner(
+            HarnessSettings.from_env({"BENEFITS_COMPARE_PROVIDER": "gemini-cli"})
+        ).__class__.__name__
+        == "GeminiCliRunner"
+    )
 
 
 def test_cli_incomplete_result_uses_exit_code_three(tmp_path: Path, monkeypatch, capsys) -> None:

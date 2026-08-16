@@ -18,7 +18,14 @@ TIMEOUT_MIN_SECONDS = 30
 TIMEOUT_MAX_SECONDS = 600
 ATTEMPTS_MIN = 1
 ATTEMPTS_MAX = 5
+DEFAULT_MAX_PACKET_CHARS = 40_000
+MAX_PACKET_CHARS_MIN = 1_000
+MAX_PACKET_CHARS_MAX = 1_000_000
 PINNED_GEMINI_MODEL = "gemini-3.5-flash"
+PROVIDER_ANTIGRAVITY = "antigravity"
+PROVIDER_GEMINI_CLI = "gemini-cli"
+SUPPORTED_PROVIDERS = (PROVIDER_ANTIGRAVITY, PROVIDER_GEMINI_CLI)
+DEFAULT_ANTIGRAVITY_MODEL = "Gemini 3.5 Flash (High)"
 
 
 class ConfigurationError(ValueError):
@@ -27,12 +34,17 @@ class ConfigurationError(ValueError):
 
 @dataclass(frozen=True)
 class HarnessSettings:
+    provider: str = PROVIDER_ANTIGRAVITY
+    antigravity_executable: str = "agy"
+    antigravity_model: str = DEFAULT_ANTIGRAVITY_MODEL
     gemini_executable: str = "gemini"
     gemini_model: str = PINNED_GEMINI_MODEL
+    minimum_antigravity_version: Version = field(default_factory=lambda: Version("1.1.4"))
     minimum_gemini_version: Version = field(default_factory=lambda: Version("0.46.0"))
     allow_paid_overage: bool = False
     packet_timeout_seconds: int = 180
     max_packet_attempts: int = 2
+    max_packet_chars: int = DEFAULT_MAX_PACKET_CHARS
     alignment_threshold: float = 0.72
     ambiguity_margin: float = 0.08
 
@@ -49,7 +61,14 @@ class HarnessSettings:
             raise ConfigurationError(
                 f"BENEFITS_COMPARE_MODEL must be exactly {PINNED_GEMINI_MODEL}"
             )
+        provider = values.get("BENEFITS_COMPARE_PROVIDER", PROVIDER_ANTIGRAVITY)
+        if provider not in SUPPORTED_PROVIDERS:
+            supported = ", ".join(SUPPORTED_PROVIDERS)
+            raise ConfigurationError(f"BENEFITS_COMPARE_PROVIDER must be one of: {supported}")
         return cls(
+            provider=provider,
+            antigravity_executable=values.get("BENEFITS_COMPARE_AGY_BIN", "agy"),
+            antigravity_model=values.get("BENEFITS_COMPARE_AGY_MODEL", DEFAULT_ANTIGRAVITY_MODEL),
             gemini_executable=values.get("BENEFITS_COMPARE_GEMINI_BIN", "gemini"),
             gemini_model=gemini_model,
             packet_timeout_seconds=_parse_bounded_int(
@@ -65,6 +84,13 @@ class HarnessSettings:
                 default=2,
                 minimum=ATTEMPTS_MIN,
                 maximum=ATTEMPTS_MAX,
+            ),
+            max_packet_chars=_parse_bounded_int(
+                values,
+                "BENEFITS_COMPARE_MAX_PACKET_CHARS",
+                default=DEFAULT_MAX_PACKET_CHARS,
+                minimum=MAX_PACKET_CHARS_MIN,
+                maximum=MAX_PACKET_CHARS_MAX,
             ),
         )
 

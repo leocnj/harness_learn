@@ -22,10 +22,12 @@ from benefits_compare.contracts import (
     PacketResult,
     ReviewStatus,
     SectionAlignment,
+    SkippedAssessmentPacket,
 )
 from benefits_compare.rubric import baseline_materiality
+from benefits_compare.settings import DEFAULT_MAX_PACKET_CHARS
 
-DEFAULT_MAX_SERIALIZED_CHARS = 40_000
+DEFAULT_MAX_SERIALIZED_CHARS = DEFAULT_MAX_PACKET_CHARS
 RESOURCE_DIR = Path(__file__).with_name("resources")
 ASSESS_PROMPT = (RESOURCE_DIR / "assess.md").read_text(encoding="utf-8")
 REPAIR_PROMPT = (RESOURCE_DIR / "repair.md").read_text(encoding="utf-8")
@@ -48,6 +50,12 @@ class _PacketUnit:
     sections: tuple[tuple[str, BenefitSection], ...]
     alignments: tuple[SectionAlignment, ...]
     unit_key: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PacketBuildResult:
+    packets: tuple[AssessmentPacket, ...]
+    skipped_packets: tuple[SkippedAssessmentPacket, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -77,6 +85,47 @@ def build_packets(
     alignment is split only at table-row or evidence-group boundaries.
     """
 
+    return list(
+        _build_packets(
+            old,
+            new,
+            alignments,
+            candidates,
+            max_serialized_chars=max_serialized_chars,
+            skip_oversized=False,
+        ).packets
+    )
+
+
+def build_packets_with_skips(
+    old: DocumentInventory,
+    new: DocumentInventory,
+    alignments: Sequence[SectionAlignment],
+    candidates: Sequence[CandidateFinding],
+    *,
+    max_serialized_chars: int = DEFAULT_MAX_SERIALIZED_CHARS,
+) -> PacketBuildResult:
+    """Build packets and report indivisible oversized units as skipped."""
+
+    return _build_packets(
+        old,
+        new,
+        alignments,
+        candidates,
+        max_serialized_chars=max_serialized_chars,
+        skip_oversized=True,
+    )
+
+
+def _build_packets(
+    old: DocumentInventory,
+    new: DocumentInventory,
+    alignments: Sequence[SectionAlignment],
+    candidates: Sequence[CandidateFinding],
+    *,
+    max_serialized_chars: int,
+    skip_oversized: bool,
+) -> PacketBuildResult:
     if max_serialized_chars <= 0:
         raise ValueError("max_serialized_chars must be positive")
 
@@ -174,6 +223,7 @@ def build_packets(
             )
 
     packets: list[AssessmentPacket] = []
+    skipped_packets: list[SkippedAssessmentPacket] = []
     top_levels = sorted(
         {data.top_level_section for data in data_by_alignment}
         | {unit.top_level_section for unit in unassigned_units}
@@ -181,24 +231,50 @@ def build_packets(
     for top_level in top_levels:
         for data in data_by_alignment:
             if data.top_level_section == top_level:
-                packets.extend(_pack_units(top_level, _split_alignment(data), max_serialized_chars))
-        packets.extend(
-            _pack_units(
-                top_level,
-                [unit for unit in unassigned_units if unit.top_level_section == top_level],
-                max_serialized_chars,
-            )
+                packed = _pack_units(
+                    top_level,
+                    _split_alignment(data),
+                    max_serialized_chars,
+                    skip_oversized=skip_oversized,
+                )
+                packets.extend(packed.packets)
+                skipped_packets.extend(packed.skipped_packets)
+        packed = _pack_units(
+            top_level,
+            [unit for unit in unassigned_units if unit.top_level_section == top_level],
+            max_serialized_chars,
+            skip_oversized=skip_oversized,
         )
+        packets.extend(packed.packets)
+        skipped_packets.extend(packed.skipped_packets)
 
-    return packets
+    return PacketBuildResult(tuple(packets), tuple(skipped_packets))
 
 
 def _pack_units(
     top_level: str,
     units: Sequence[_PacketUnit],
     max_serialized_chars: int,
-) -> list[AssessmentPacket]:
+    *,
+    skip_oversized: bool = False,
+) -> PacketBuildResult:
+    return _pack_units_with_policy(
+        top_level,
+        units,
+        max_serialized_chars,
+        skip_oversized=skip_oversized,
+    )
+
+
+def _pack_units_with_policy(
+    top_level: str,
+    units: Sequence[_PacketUnit],
+    max_serialized_chars: int,
+    *,
+    skip_oversized: bool,
+) -> PacketBuildResult:
     packets: list[AssessmentPacket] = []
+    skipped_packets: list[SkippedAssessmentPacket] = []
     current: list[_PacketUnit] = []
     for unit in sorted(units, key=_unit_sort_key):
         trial = [*current, unit]
@@ -211,13 +287,25 @@ def _pack_units(
             current = []
         single = _packet_from_units(top_level, [unit])
         if len(single.model_dump_json()) > max_serialized_chars:
+            if skip_oversized:
+                serialized_chars = len(single.model_dump_json())
+                skipped_packets.append(
+                    SkippedAssessmentPacket(
+                        packet_id=single.packet_id,
+                        top_level_section=top_level,
+                        serialized_chars=serialized_chars,
+                        max_serialized_chars=max_serialized_chars,
+                        reason="max_serialized_chars_exceeded",
+                    )
+                )
+                continue
             raise ValueError(
                 f"indivisible assessment unit exceeds {max_serialized_chars} serialized characters"
             )
         current = [unit]
     if current:
         packets.append(_packet_from_units(top_level, current))
-    return packets
+    return PacketBuildResult(tuple(packets), tuple(skipped_packets))
 
 
 def assess_packets(
@@ -225,6 +313,7 @@ def assess_packets(
     runner: AssessmentRunner,
     *,
     max_serialized_chars: int = DEFAULT_MAX_SERIALIZED_CHARS,
+    skipped_packets: Sequence[SkippedAssessmentPacket] = (),
 ) -> AssessmentBatch:
     """Assess packets, repairing one malformed inner schema at most once."""
 
@@ -284,7 +373,8 @@ def assess_packets(
     return AssessmentBatch(
         packets=tuple(packet_results),
         findings=findings,
-        complete=all(result.complete for result in packet_results),
+        complete=not skipped_packets and all(result.complete for result in packet_results),
+        skipped_packets=tuple(skipped_packets),
     )
 
 
@@ -800,7 +890,9 @@ def _page_count(sections: Sequence[tuple[str, BenefitSection]], side: str) -> in
 
 def _response_schema() -> dict[str, Any]:
     finding_schema = AssessedFinding.model_json_schema()
+    definitions = finding_schema.pop("$defs", {})
     return {
+        "$defs": definitions,
         "type": "object",
         "additionalProperties": False,
         "required": ["packet_id", "findings"],

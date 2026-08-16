@@ -12,16 +12,26 @@ Install the pinned environment:
 uv sync
 ```
 
-Check that the Gemini CLI is installed:
+Check that the Antigravity CLI is installed:
 
 ```sh
-gemini --version
+agy --version
 ```
 
-Start the interactive Gemini CLI and select **Sign in with Google**. Then run
-`/stats model` in the interactive session to confirm the available model and
-review the model statistics. The harness itself accepts only
-`gemini-3.5-flash`; it rejects `pro`, `auto`, and other model identifiers.
+Start an interactive `agy` session and authenticate with your Google account.
+Then run `agy models` to confirm that `Gemini 3.5 Flash (High)` is available.
+The harness itself keeps the logical model identifier `gemini-3.5-flash`; it
+maps that identifier to the configured Antigravity model.
+
+Antigravity is the default provider. To use a legacy Gemini CLI installation,
+set `BENEFITS_COMPARE_PROVIDER=gemini-cli`. The Antigravity executable and
+display model can be overridden with `BENEFITS_COMPARE_AGY_BIN` and
+`BENEFITS_COMPARE_AGY_MODEL`.
+
+The legacy provider's `gemini --version` and `/stats model` checks are retained
+only for operators maintaining an explicitly configured legacy installation.
+The retired legacy “Sign in with Google” flow is not a supported consumer
+authentication path; use the authenticated `agy` installation above.
 
 Google sign-in is an operator setup step, not authorization to process employer
 data. A personal Mac and personal AI Pro account do not by themselves approve
@@ -45,6 +55,12 @@ Use `public` only for genuinely public inputs. `approved-internal` is an
 operator assertion that the employer has approved the nonpublic processing
 boundary; it does not make an unapproved document safe. Keep credentials and
 model prompts out of commands, logs, tickets, and review prose.
+
+Assessment packet size is controlled by `BENEFITS_COMPARE_MAX_PACKET_CHARS`,
+which defaults to `40000`. Indivisible packets over the limit are skipped and
+the run is marked `incomplete`; skipped packets are never treated as no-change
+evidence. For a bounded exploratory run, set the variable explicitly, for
+example `BENEFITS_COMPARE_MAX_PACKET_CHARS=60000`.
 
 ## Status and review semantics
 
