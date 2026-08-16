@@ -1,5 +1,7 @@
 # Benefits Booklet Comparison Harness Implementation Plan
 
+> **LLM task superseded:** Do not execute Task 7's Gemini CLI instructions. Use [Agy-Only LLM Call Migration Plan](./2026-08-15-antigravity-cli-provider.md). The remaining pipeline tasks are retained as historical implementation context.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a recall-first local CLI and Codex skill that compare two benefits booklets, use Gemini CLI with the user's Google AI Pro subscription for bounded semantic review, and produce broker-verifiable findings with page-level evidence.

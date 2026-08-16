@@ -1,67 +1,109 @@
-# Antigravity CLI Provider Design
+# Agy-Only LLM Runner Design Amendment
 
 **Date:** 2026-08-15
-**Status:** Approved for implementation
-**Branch:** `codex/benefits-booklet-compare`
+**Status:** Approved direction; implementation update pending
+**Supersedes:** Gemini CLI sections of `2026-08-15-benefits-booklet-comparison-harness-design.md`
+**Verified local runtime:** Antigravity CLI (`agy`) 1.1.13
 
 ## Context
 
-Google retired Gemini CLI consumer authentication for Gemini Code Assist individuals and Google AI Pro accounts. This repository's deterministic extraction, alignment, diff, verification, and reporting pipeline remains valid, but its semantic-review subprocess must use the installed Antigravity CLI (`agy`).
+Antigravity CLI (`agy`) is the supported local consumer CLI for the user's Google-authenticated AI subscription. The benefits comparison pipeline already has an Antigravity adapter, but it still retains a legacy Gemini CLI provider and pins `Gemini 3.5 Flash (High)`. That no longer matches the target architecture or the original goal of proving that a low-tier model can perform reliable benefits comparison when surrounded by a strong deterministic harness.
 
-The local installation is `agy` 1.1.4 and exposes Gemini 3.5 Flash models. Its headless JSON mode returns a machine-readable envelope with `conversation_id`, `status`, `response`, `structured_output`, and usage metadata.
+Live read-only inspection on this Mac confirmed that `agy --output-format json models` exposes the stable model slug `gemini-3.7-flash-low`. The same inspection confirmed that telemetry and G1 credit use are disabled and non-workspace access is false. These settings are preconditions, not assumptions.
 
-## Goal
+## Decision
 
-Allow the existing benefits comparison pipeline to send the same bounded assessment packets to Antigravity CLI and consume structured assessment results without changing the packet, finding, evidence, verification, or report contracts.
+Version 1 will use only the official `agy` executable. Remove the Gemini CLI provider, its OAuth/session-cleanup logic, and provider-selection settings.
 
-## Design
-
-Add a provider-specific `AntigravityCliRunner` implementing the existing runner surface:
-
-- `preflight() -> GeminiPreflight`
-- `run(packet: AssessmentPacket) -> PacketResult`
-
-Select the provider through `HarnessSettings`. Antigravity is the default for this branch; the legacy Gemini CLI runner remains available as an explicit compatibility provider. The logical harness model remains `gemini-3.5-flash`. Antigravity maps it to the installed model label `Gemini 3.5 Flash (High)`, configurable through an Antigravity-specific environment setting.
-
-Each Antigravity call uses an argument vector equivalent to:
+Pin every semantic assessment to:
 
 ```text
-agy --print <bounded-prompt>
-    --output-format json
-    --json-schema <assessment-schema>
-    --model "Gemini 3.5 Flash (High)"
-    --mode plan
-    --print-timeout <seconds>s
+gemini-3.7-flash-low
 ```
 
-The packet JSON is embedded in the prompt argument, never passed through a shell. The prompt explicitly forbids tools, file access, and conversation continuation. The temporary working directory contains no source documents or credentials. No `--continue` or `--conversation` option is used; Antigravity headless calls are stateless by default. The returned `conversation_id` is retained only as the existing packet diagnostic session identifier.
+Do not use display labels, Auto routing, Pro models, API keys, Vertex AI, G1 credits, or paid-overage paths. Require `agy >=1.1.12`; this is the first verified plan floor supporting stable model slugs and machine-readable model/config inspection. The currently installed 1.1.13 remains the live verification target.
 
-The runner parses the Antigravity envelope and prefers `structured_output`. It rejects non-success statuses, missing structured output, model mismatch, malformed finding data, authentication failures, and timeouts using the existing fail-closed `PacketResult` behavior. Usage metadata is preserved in `PacketResult.stats`.
+## Preflight
 
-Authentication continues to use the locally authenticated CLI account. The harness does not read or copy credentials and does not add API-key, Vertex, or paid-overage fallbacks.
+Preflight performs three non-document, zero-token checks:
 
-## Configuration
+1. `agy --version`
+2. `agy --output-format json models`
+3. `agy --output-format json --print-timeout 30s -p /config`
 
-The provider configuration will expose:
+It requires:
 
-- provider selection, defaulting to `antigravity`;
-- `agy` executable override, defaulting to `agy`;
-- Antigravity model override, defaulting to `Gemini 3.5 Flash (High)`;
-- existing packet timeout and packet-size limits.
+- CLI version at least 1.1.12;
+- model ID `gemini-3.7-flash-low` in `command.data.models`;
+- `enableTelemetry == false`;
+- `useG1Credits == false`;
+- `allowNonWorkspaceAccess == false`.
 
-The public `--model gemini-3.5-flash` contract remains unchanged so existing commands and artifacts remain comparable.
+Preflight does not make a model call. The first retained conversation is the first real assessment packet.
 
-## Testing and acceptance
+## Packet Invocation
 
-Test-first coverage will include:
+Each bounded packet is sent with a direct argument vector equivalent to:
 
-- provider and model settings parsing and validation;
-- exact Antigravity argument construction, including no shell and plan mode;
-- successful structured-output parsing and usage preservation;
-- authentication, non-success status, malformed envelope, model mismatch, and timeout failures;
-- preflight version/model checks;
-- confirmation that no Gemini session-delete command is attempted;
-- existing offline suite, formatting, lint, and diff checks;
-- one real Antigravity preflight and one real two-PDF comparison using the installed Google-authenticated `agy` CLI.
+```text
+agy --output-format json
+    --print-timeout 180s
+    --model gemini-3.7-flash-low
+    --mode plan
+    --sandbox
+    --disable-slash-commands
+    --log-file /private/tmp/benefits-compare-run/agy.log
+    --json-schema /private/tmp/benefits-compare-run/assessment.schema.json
+    --print "bounded prompt plus packet JSON"
+```
 
-The final live run must produce the existing `findings.json`, `broker-review.md`, `run.json`, and evidence artifacts, with skipped oversized packets still reported as incomplete coverage according to the already implemented 40,000-character limit.
+The process runs with `shell=False` in a mode-0700 temporary directory containing only the response schema and temporary log. It receives no source PDF paths, added directories, plugins, agents, continuation IDs, or permission-bypass flags. The harness never uses `--continue`, `--conversation`, `--add-dir`, `--agent`, `--new-project`, or `--dangerously-skip-permissions`.
+
+Antigravity print mode accepts the prompt as an argument rather than standard input. Therefore bounded packet content may be visible briefly to other processes owned by the same local user. This limitation must appear in the operator documentation.
+
+The runner parses `conversation_id`, `status`, `structured_output`, `usage`, `duration_seconds`, and `num_turns`. `status` must be `SUCCESS`; `structured_output` must satisfy both the CLI JSON Schema and the existing Pydantic assessment contract.
+
+## Retention and Privacy
+
+Antigravity exposes persistent conversations and does not document a headless conversation-delete command. The harness must not describe one-shot calls as unretained or stateless.
+
+For every packet:
+
+- record the returned conversation ID in `run.json`;
+- label retention as `antigravity-managed`;
+- never resume that conversation;
+- delete the temporary schema and log after parsing;
+- mark an approved-internal run `complete_with_warnings` when conversations cannot be deleted;
+- treat retention as informational for public booklets.
+
+The existing classification and employer-approval gate remains mandatory. Telemetry-disabled status does not substitute for employer authorization or Google's applicable terms.
+
+## Stable Contracts
+
+Rename the provider-specific `GeminiPreflight` contract to `LlmPreflight`. The packet, finding, evidence, verification, report, and exit-code contracts remain unchanged.
+
+`run.json` records:
+
+- provider: `antigravity-cli`;
+- executable and CLI version;
+- exact model slug;
+- preflight config results;
+- conversation IDs and retention mode;
+- per-packet usage and warnings.
+
+## Acceptance
+
+- Offline tests make no `agy` calls.
+- Live preflight consumes zero model tokens and creates no conversation.
+- Every real packet uses `gemini-3.7-flash-low`, plan mode, sandboxing, disabled slash expansion, JSON Schema, direct argv, and a bounded timeout.
+- Legacy Gemini provider files, tests, settings, markers, and documentation are removed.
+- No raw credentials, complete prompts, source PDFs, or default Antigravity logs enter repository artifacts.
+- All prior recall, evidence, and incomplete-run gates remain unchanged.
+
+## Current Official References
+
+- [Antigravity CLI overview](https://antigravity.google/docs/cli/overview)
+- [Permissions](https://antigravity.google/docs/cli/permissions)
+- [Settings and data collection](https://antigravity.google/docs/settings)
+- [Official CLI repository](https://github.com/google-antigravity/antigravity-cli)
+- [Official releases](https://github.com/google-antigravity/antigravity-cli/releases)

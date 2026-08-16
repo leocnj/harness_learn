@@ -1,5 +1,7 @@
 # Benefits Booklet Comparison Harness Design
 
+> **LLM runner amendment:** The Gemini CLI-specific sections are superseded by [Agy-Only LLM Runner Design Amendment](./2026-08-15-antigravity-cli-provider-design.md). The deterministic pipeline and broker-review requirements remain authoritative.
+
 **Status:** Approved design, pending review of this written specification
 **Date:** 2026-08-15
 **Primary user:** Insurance broker advising an employer
