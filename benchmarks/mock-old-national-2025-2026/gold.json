@@ -1,0 +1,138 @@
+{
+  "benchmark_id": "mock-old-national-2025-2026",
+  "schema_version": 2,
+  "review_status": "provisional_machine_assisted",
+  "sme_caveat": "An insurance SME must change review_status to sme_reviewed before this benchmark is treated as business ground truth.",
+  "fixture_manifest": "tests/fixtures/mock_benefits_pages.json",
+  "fixture_hashes": {
+    "old": "1d29d3317a015348efae6c34b60f752ea3befbdf6a59d5d2024429483b76959c",
+    "new": "9877d06e9ebbd82fc9cc0b3a3f6c7b3dafa83de1b9c25f9c2c4fd6046b083184"
+  },
+  "anchors": [
+    {
+      "anchor_id": "healthcare-fsa-limit",
+      "category": "healthcare_fsa",
+      "canonical_category": "funding",
+      "materiality": "medium",
+      "old_value": "$3,300",
+      "new_value": "$3,400",
+      "affected_population": "team member only",
+      "fixture_old_pages": [1],
+      "fixture_new_pages": [1],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "dependent-care-fsa-limit",
+      "category": "dependent_care_fsa",
+      "canonical_category": "funding",
+      "materiality": "medium",
+      "old_value": "$5,000",
+      "new_value": "$7,500",
+      "affected_population": "team member only",
+      "fixture_old_pages": [1],
+      "fixture_new_pages": [1],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "fsa-carryover",
+      "category": "fsa_carryover",
+      "canonical_category": "funding",
+      "materiality": "medium",
+      "old_value": "$660",
+      "new_value": "$680",
+      "affected_population": "team member only",
+      "fixture_old_pages": [1],
+      "fixture_new_pages": [1],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "parking-transit-limit",
+      "category": "commuter_benefits",
+      "canonical_category": "funding",
+      "materiality": "medium",
+      "old_value": "$325 monthly parking and transit limit",
+      "new_value": "$340 monthly parking and transit limit",
+      "affected_population": "team member only",
+      "fixture_old_pages": [1],
+      "fixture_new_pages": [1],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "vytlone-network-added",
+      "category": "pharmacy_network",
+      "canonical_category": "coverage",
+      "materiality": "low",
+      "old_value": null,
+      "new_value": "VytlOne network",
+      "affected_population": "team member only",
+      "fixture_old_pages": [],
+      "fixture_new_pages": [1],
+      "requires_old_absence_search": true,
+      "absence_search_terms": ["vytlone", "network"],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "no-cost-maintenance-medication",
+      "category": "prescription_medication",
+      "canonical_category": "coverage",
+      "materiality": "medium",
+      "old_value": null,
+      "new_value": "maintenance medication provided at no cost under all plans",
+      "affected_population": "team member only",
+      "fixture_old_pages": [],
+      "fixture_new_pages": [1],
+      "requires_old_absence_search": true,
+      "absence_search_terms": ["maintenance", "medication", "no cost"],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "medical-premium-employee-only-under-50k",
+      "category": "medical_premiums",
+      "canonical_category": "coverage",
+      "materiality": "critical",
+      "old_value": "$235",
+      "new_value": "$238",
+      "affected_population": "team member only, full-time, annual salary under $50K, PPO",
+      "fixture_old_pages": [2],
+      "fixture_new_pages": [2],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "medical-premium-employee-only-50k-plus",
+      "category": "medical_premiums",
+      "canonical_category": "coverage",
+      "materiality": "critical",
+      "old_value": "$257",
+      "new_value": "$262",
+      "affected_population": "team member only, full-time, annual salary $50K+, PPO",
+      "fixture_old_pages": [2],
+      "fixture_new_pages": [2],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "hsa-contribution-limits",
+      "category": "hsa_contributions",
+      "canonical_category": "funding",
+      "materiality": "high",
+      "old_value": "Employee HSA contributions $3,800 individual and $7,550 family",
+      "new_value": "Employee HSA contributions $3,900 individual and $7,750 family",
+      "affected_population": "team member only and all other coverage tiers",
+      "fixture_old_pages": [3],
+      "fixture_new_pages": [3],
+      "review_status": "provisional_machine_assisted"
+    },
+    {
+      "anchor_id": "hsa-company-contribution-unchanged",
+      "category": "hsa_contributions",
+      "canonical_category": "funding",
+      "materiality": "low",
+      "old_value": "$500 individual and $1,000 family",
+      "new_value": "$500 individual and $1,000 family",
+      "affected_population": "team member only and all other coverage tiers",
+      "fixture_old_pages": [3],
+      "fixture_new_pages": [3],
+      "negative_control": true,
+      "review_status": "provisional_machine_assisted"
+    }
+  ]
+}

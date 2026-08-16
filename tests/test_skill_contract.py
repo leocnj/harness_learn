@@ -7,6 +7,33 @@ SKILL = ROOT / "skills" / "benefits-booklet-compare" / "SKILL.md"
 README = ROOT / "README.md"
 
 
+def _operator_text() -> str:
+    paths = [README, SKILL, ROOT / "benchmarks" / "old-national-2025-2026" / "README.md"]
+    return "\n".join(path.read_text() for path in paths)
+
+
+def _tracked_runtime_text() -> str:
+    roots = (
+        ROOT / "src",
+        ROOT / "tests",
+        ROOT / "README.md",
+        ROOT / "skills",
+        ROOT / "pyproject.toml",
+        ROOT / "benchmarks",
+    )
+    files = []
+    for root in roots:
+        if root.is_file():
+            files.append(root)
+        elif root.is_dir():
+            files.extend(
+                path
+                for path in root.rglob("*")
+                if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
+            )
+    return "\n".join(path.read_text(errors="ignore") for path in files)
+
+
 def test_skill_contains_required_evidence_boundaries() -> None:
     text = SKILL.read_text()
 
@@ -26,6 +53,8 @@ def test_skill_contains_required_evidence_boundaries() -> None:
         "PDF page",
         "not client-ready",
         "reinterpret incomplete coverage as absence",
+        "OpenRouter",
+        "OPENROUTER_API_KEY",
     ):
         assert phrase in text
     assert "GEMINI_API_KEY" not in text
@@ -36,9 +65,8 @@ def test_skill_presents_one_bounded_operator_command() -> None:
 
     assert "benefits-compare" in text
     assert "--data-classification approved-internal" in text
-    assert "gemini-3.5-flash" in text
-    assert "Sign in with Google" in text
-    assert "/stats model" in text
+    assert "BENEFITS_COMPARE_OPENROUTER_MODEL" in text
+    assert ".env.example" in text
 
 
 def test_readme_covers_setup_boundaries_exit_codes_and_artifacts() -> None:
@@ -46,10 +74,9 @@ def test_readme_covers_setup_boundaries_exit_codes_and_artifacts() -> None:
 
     for phrase in (
         "uv sync",
-        "gemini --version",
-        "Sign in with Google",
-        "/stats model",
-        "gemini-3.5-flash",
+        "OpenRouter",
+        "OPENROUTER_API_KEY",
+        "BENEFITS_COMPARE_OPENROUTER_MODEL",
         "employer approval",
         "Exit 0",
         "Exit 1",
@@ -63,5 +90,9 @@ def test_readme_covers_setup_boundaries_exit_codes_and_artifacts() -> None:
         assert phrase in text
 
 
-def test_readme_does_not_publish_auth_secret_variable_names() -> None:
-    assert "GEMINI_API_KEY" not in README.read_text()
+def test_no_runtime_module_or_doc_advertises_legacy_llm_provider() -> None:
+    tracked_text = _tracked_runtime_text()
+    assert "Gemini" + "CliRunner" not in tracked_text
+    assert "Antigravity" + "CliRunner" not in tracked_text
+    assert "BENEFITS_COMPARE_" + "PROVIDER" not in tracked_text
+    assert "live_" + "gemini" not in tracked_text

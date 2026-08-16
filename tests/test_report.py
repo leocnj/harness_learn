@@ -124,9 +124,9 @@ def test_run_json_contains_safe_audit_metadata_without_credentials(tmp_path: Pat
     assert payload["classification"] == "approved-internal"
     assert payload["input_hashes"] == {"old": OLD_SHA, "new": NEW_SHA}
     assert payload["versions"]["report"] == "task-10-test"
-    assert payload["settings"]["gemini_model"] == "gemini-3.5-flash"
+    assert payload["settings"]["openrouter_model"] == "openrouter/test-model"
     assert payload["model_stats"]["packets"][0]["stats"]["requests"] == 1
-    assert "gemini_api_key" not in text
+    assert "openrouter_api_key" not in text
     assert "secret-token" not in text
     assert "raw model response" not in text
 
@@ -586,7 +586,7 @@ def material_result() -> PipelineResult:
             new="/inputs/new.pdf",
             output="/outputs/run",
             classification=DataClassification.APPROVED_INTERNAL,
-            model="gemini-3.5-flash",
+            model="openrouter/test-model",
         ),
         run_status=RunStatus.COMPLETE,
         stage_order=("ingest", "inventory", "align", "diff", "assess", "verify"),
@@ -611,7 +611,11 @@ def material_result() -> PipelineResult:
         verification=verification,
         metadata={
             "versions": {"report": "task-10-test"},
-            "settings": {"gemini_model": "gemini-3.5-flash", "gemini_api_key": "secret-token"},
+            "settings": {
+                "provider": "openrouter",
+                "openrouter_model": "openrouter/test-model",
+                "openrouter_api_key": "secret-token",
+            },
             "credentials": {"access_token": "secret-token"},
         },
     )

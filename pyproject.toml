@@ -3,9 +3,10 @@ name = "benefits-booklet-compare"
 version = "0.1.0"
 requires-python = ">=3.12,<3.15"
 dependencies = [
-  "packaging>=25,<26",
-  "pdfplumber>=0.11,<0.12",
-  "pydantic>=2.11,<3",
+    "packaging>=25,<26",
+    "pdfplumber>=0.11,<0.12",
+    "python-dotenv>=1.1,<2",
+    "pydantic>=2.11,<3",
   "pypdf>=6,<7",
   "rapidfuzz>=3.13,<4",
 ]
@@ -22,9 +23,9 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers -m 'not live_gemini'"
+addopts = "-ra --strict-markers -m 'not live_openrouter'"
 markers = [
-  "live_gemini: opt-in test that invokes the installed Gemini CLI preflight",
+  "live_openrouter: opt-in test that invokes the OpenRouter compact-fixture acceptance gate",
 ]
 
 [tool.ruff]

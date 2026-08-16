@@ -286,13 +286,14 @@ class InputApproval(FrozenContract):
     blocking_reasons: tuple[str, ...] = ()
 
 
-class GeminiPreflight(FrozenContract):
+class LlmPreflight(FrozenContract):
     complete: bool
-    executable: str | None
+    executable: str
     version: str | None
     model: str | None
     error_code: str | None
     warnings: tuple[str, ...] = ()
+    details: JsonMap = Field(default_factory=dict)
 
 
 class ComparisonRequest(FrozenContract):

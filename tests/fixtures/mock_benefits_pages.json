@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "source_documents": {
+    "old": {
+      "filename": "old-national-2025-new-hire-benefits-guide.pdf",
+      "page_count": 38,
+      "sha256": "ce794be3f47f623817bd6370b14a14757ff9544f85a57434f310e5ce351d207a"
+    },
+    "new": {
+      "filename": "old-national-2026-new-hire-benefits-guide.pdf",
+      "page_count": 40,
+      "sha256": "992e53b669e5f5d0203362be4fee75f6629d04a5f9424c130d8b292395888638"
+    }
+  },
+  "fixture_documents": {
+    "old": {
+      "filename": "mock_old.pdf",
+      "page_count": 3,
+      "sha256": "1d29d3317a015348efae6c34b60f752ea3befbdf6a59d5d2024429483b76959c"
+    },
+    "new": {
+      "filename": "mock_new.pdf",
+      "page_count": 3,
+      "sha256": "9877d06e9ebbd82fc9cc0b3a3f6c7b3dafa83de1b9c25f9c2c4fd6046b083184"
+    }
+  },
+  "fixture_page_map": {
+    "old": [4, 18, 19],
+    "new": [4, 20, 21]
+  },
+  "sha256": {
+    "old": "1d29d3317a015348efae6c34b60f752ea3befbdf6a59d5d2024429483b76959c",
+    "new": "9877d06e9ebbd82fc9cc0b3a3f6c7b3dafa83de1b9c25f9c2c4fd6046b083184"
+  }
+}

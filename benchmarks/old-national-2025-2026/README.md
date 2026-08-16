@@ -48,15 +48,15 @@ them with the hashes returned by ingestion. Hashes are intentionally not
 hardcoded because the sample PDFs remain untracked local inputs. If either
 sample is absent, the extraction test reports an explicit pytest skip.
 
-The default suite is offline and does not invoke Gemini:
+The default suite is offline and does not invoke OpenRouter:
 
 ```text
-uv run pytest -m "not live_gemini" tests/test_benchmark.py
+uv run pytest -m "not live_openrouter" tests/test_benchmark.py
 ```
 
 The live acceptance test is opt-in only, requires exactly `run_status ==
-complete` and `verification.complete == true`, and was not run for Task 13:
+complete` and `verification.complete == true`:
 
 ```text
-uv run pytest -m live_gemini tests/test_benchmark.py -v
+uv run pytest -m live_openrouter tests/test_benchmark.py -v
 ```

@@ -17,7 +17,7 @@ from benefits_compare.contracts import (
     AssessmentBatch,
     ComparisonRequest,
     DocumentInventory,
-    GeminiPreflight,
+    LlmPreflight,
     PipelineResult,
     RunStatus,
     StageRecord,
@@ -28,7 +28,7 @@ from benefits_compare.ingest import IngestError, extract_pdf
 from benefits_compare.inventory import build_inventory
 from benefits_compare.privacy import inspect_inputs
 from benefits_compare.report import write_artifacts
-from benefits_compare.settings import PINNED_GEMINI_MODEL, HarnessSettings
+from benefits_compare.settings import HarnessSettings
 from benefits_compare.verify import verify_findings
 
 STAGE_ORDER = (
@@ -44,7 +44,7 @@ STAGE_ORDER = (
 
 
 class PreflightRunner(AssessmentRunner, Protocol):
-    def preflight(self) -> GeminiPreflight: ...
+    def preflight(self) -> LlmPreflight: ...
 
 
 def run_comparison(
@@ -54,14 +54,14 @@ def run_comparison(
 ) -> PipelineResult:
     """Run the bounded comparison stages once and persist a final report.
 
-    Input approval and Gemini preflight are deliberately completed before the
+    Input approval and LLM preflight are deliberately completed before the
     requested output directory is created. Once approved, a recoverable,
     process-local run directory receives a small snapshot after every stage.
     Snapshots contain only statuses, counts, hashes, and stable error codes;
     model prompts and responses are never copied into them.
     """
 
-    effective_settings = settings or HarnessSettings()
+    effective_settings = settings or HarnessSettings.from_env()
     stages: list[StageRecord] = []
     failures: list[dict[str, str]] = []
     recovery_dir: Path | None = None
@@ -94,7 +94,7 @@ def run_comparison(
             )
         if output_error is not None:
             return _preflight_rejection(request, stages, metadata, output_error, ())
-        if request.model != PINNED_GEMINI_MODEL:
+        if request.model != effective_settings.openrouter_model:
             return _preflight_rejection(request, stages, metadata, "model_mismatch", ())
 
         recovery_dir = _create_recovery_dir(Path(request.output))
@@ -116,10 +116,7 @@ def run_comparison(
             )
             return _preflight_result(request, stages, metadata)
 
-        version_key = (
-            "antigravity_cli" if effective_settings.provider == "antigravity" else "gemini_cli"
-        )
-        metadata["versions"] = {version_key: preflight.version or "unknown"}
+        metadata["versions"] = {"openrouter_api": "chat-completions"}
         if not preflight.complete:
             error_code = preflight.error_code or "preflight_failed"
             failures.append(_failure("preflight", error_code))
@@ -345,6 +342,7 @@ def run_comparison(
                 alignments,
                 candidates,
                 max_serialized_chars=effective_settings.max_packet_chars,
+                max_absence_packet_chars=effective_settings.max_absence_packet_chars,
             )
             assessment = assess_packets(
                 packet_build.packets,
@@ -718,19 +716,15 @@ def _settings_metadata(
     settings: HarnessSettings | None,
 ) -> dict[str, Any]:
     if settings is None:
-        return {"gemini_model": request.model}
+        return {"openrouter_model": request.model}
     return {
-        "provider": settings.provider,
-        "antigravity_executable": settings.antigravity_executable,
-        "antigravity_model": settings.antigravity_model,
-        "gemini_executable": settings.gemini_executable,
-        "gemini_model": settings.gemini_model,
-        "minimum_antigravity_version": str(settings.minimum_antigravity_version),
-        "minimum_gemini_version": str(settings.minimum_gemini_version),
+        "provider": "openrouter",
+        "openrouter_model": settings.openrouter_model,
+        "openrouter_base_url": settings.openrouter_base_url,
         "packet_timeout_seconds": settings.packet_timeout_seconds,
         "max_packet_attempts": settings.max_packet_attempts,
         "max_packet_chars": settings.max_packet_chars,
-        "allow_paid_overage": settings.allow_paid_overage,
+        "max_absence_packet_chars": settings.max_absence_packet_chars,
     }
 
 
