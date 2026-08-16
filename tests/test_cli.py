@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from benefits_compare.cli import main
+from benefits_compare.cli import build_runner, main
 from benefits_compare.contracts import (
     AssessmentBatch,
     ComparisonRequest,
@@ -13,6 +13,8 @@ from benefits_compare.contracts import (
     RunStatus,
     StageRecord,
 )
+from benefits_compare.openrouter import OpenRouterRunner
+from benefits_compare.settings import HarnessSettings
 
 MODEL = "vendor/model"
 
@@ -82,6 +84,14 @@ def test_cli_requires_explicit_classification(capsys) -> None:
     captured = capsys.readouterr()
     assert code == 2
     assert "--data-classification" in captured.err
+
+
+def test_build_runner_constructs_openrouter_runner() -> None:
+    runner = build_runner(
+        HarnessSettings(openrouter_api_key="test-key", openrouter_model=MODEL)
+    )
+
+    assert isinstance(runner, OpenRouterRunner)
 
 
 def test_cli_model_must_match_openrouter_environment(tmp_path: Path, monkeypatch, capsys) -> None:
