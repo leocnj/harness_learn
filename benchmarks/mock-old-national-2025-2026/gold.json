@@ -4,6 +4,10 @@
   "review_status": "provisional_machine_assisted",
   "sme_caveat": "An insurance SME must change review_status to sme_reviewed before this benchmark is treated as business ground truth.",
   "fixture_manifest": "tests/fixtures/mock_benefits_pages.json",
+  "fixture_hashes": {
+    "old": "1d29d3317a015348efae6c34b60f752ea3befbdf6a59d5d2024429483b76959c",
+    "new": "9877d06e9ebbd82fc9cc0b3a3f6c7b3dafa83de1b9c25f9c2c4fd6046b083184"
+  },
   "anchors": [
     {
       "anchor_id": "healthcare-fsa-limit",

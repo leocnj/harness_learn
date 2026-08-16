@@ -21,13 +21,13 @@ def test_packet_result_from_payload_validates_findings() -> None:
         {"packet_id": "p1", "findings": []},
         packet("p1"),
         session_id="conversation-1",
-        warnings=("agy_warning",),
+        warnings=("runner_warning",),
         stats={"usage": {"total_tokens": 3}},
     )
 
     assert result.complete is True
     assert result.session_id == "conversation-1"
-    assert result.warnings == ("agy_warning",)
+    assert result.warnings == ("runner_warning",)
     assert result.stats["usage"]["total_tokens"] == 3
 
 
