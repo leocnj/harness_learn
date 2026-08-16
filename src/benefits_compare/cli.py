@@ -4,31 +4,24 @@ import argparse
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
-from benefits_compare.antigravity_cli import AntigravityCliRunner
+from dotenv import load_dotenv
+
 from benefits_compare.contracts import (
     ComparisonRequest,
     DataClassification,
     PipelineResult,
     RunStatus,
 )
-from benefits_compare.gemini_cli import GeminiCliRunner
 from benefits_compare.pipeline import run_comparison
-from benefits_compare.settings import (
-    PINNED_GEMINI_MODEL,
-    PROVIDER_ANTIGRAVITY,
-    PROVIDER_GEMINI_CLI,
-    ConfigurationError,
-    HarnessSettings,
-)
+from benefits_compare.settings import ConfigurationError, HarnessSettings
 
 
-def build_runner(settings: HarnessSettings) -> AntigravityCliRunner | GeminiCliRunner:
-    if settings.provider == PROVIDER_ANTIGRAVITY:
-        return AntigravityCliRunner(settings)
-    if settings.provider == PROVIDER_GEMINI_CLI:
-        return GeminiCliRunner(settings)
-    raise ConfigurationError(f"Unsupported provider: {settings.provider}")
+def build_runner(settings: HarnessSettings) -> Any:
+    from benefits_compare.openrouter import OpenRouterRunner
+
+    return OpenRouterRunner(settings)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -38,17 +31,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:
         return int(exc.code)
 
-    if arguments.model != PINNED_GEMINI_MODEL:
-        print(
-            "error: --model must be exactly gemini-3.5-flash; pro, auto, and other models are not allowed",
-            file=sys.stderr,
-        )
-        return 2
-
+    load_dotenv(override=False)
     try:
         settings = HarnessSettings.from_env()
-    except ConfigurationError:
-        print("error: Gemini configuration was rejected by the safety policy", file=sys.stderr)
+    except ConfigurationError as exc:
+        print(f"error: OpenRouter configuration rejected: {exc}", file=sys.stderr)
+        return 2
+
+    model = settings.openrouter_model if arguments.model is None else arguments.model
+    if model != settings.openrouter_model:
+        print(
+            "error: --model must exactly match BENEFITS_COMPARE_OPENROUTER_MODEL",
+            file=sys.stderr,
+        )
         return 2
 
     request = ComparisonRequest(
@@ -56,7 +51,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         new=str(Path(arguments.new).expanduser()),
         output=str(Path(arguments.output).expanduser()),
         classification=DataClassification(arguments.data_classification),
-        model=arguments.model,
+        model=model,
     )
     runner = build_runner(settings)
     try:
@@ -96,7 +91,11 @@ def _parser() -> argparse.ArgumentParser:
         choices=tuple(classification.value for classification in DataClassification),
         help="explicitly approved input classification",
     )
-    parser.add_argument("--model", default=PINNED_GEMINI_MODEL, help="approved Gemini model")
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="OpenRouter model; if supplied, must match BENEFITS_COMPARE_OPENROUTER_MODEL",
+    )
     return parser
 
 

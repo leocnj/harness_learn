@@ -12,7 +12,7 @@ from benefits_compare.contracts import (
     AssessmentPacket,
     ComparisonRequest,
     DataClassification,
-    GeminiPreflight,
+    LlmPreflight,
     PacketResult,
     PipelineResult,
     RunStatus,
@@ -23,24 +23,24 @@ from benefits_compare.settings import HarnessSettings
 from tests.fixtures.build_pdfs import build_table_pdf
 
 
-class FakeGeminiRunner:
+class FakeOpenRouterRunner:
     def __init__(
         self,
         packet_result: Callable[[AssessmentPacket], PacketResult] | PacketResult,
         *,
-        preflight: GeminiPreflight | None = None,
+        preflight: LlmPreflight | None = None,
     ) -> None:
         self.packet_result = packet_result
-        self.preflight_result = preflight or GeminiPreflight(
+        self.preflight_result = preflight or LlmPreflight(
             complete=True,
-            executable="/usr/local/bin/gemini",
-            version="0.46.0",
-            model="gemini-3.5-flash",
+            executable="openrouter",
+            version="chat-completions",
+            model="vendor/model",
             error_code=None,
         )
         self.calls: list[str] = []
 
-    def preflight(self) -> GeminiPreflight:
+    def preflight(self) -> LlmPreflight:
         self.calls.append("preflight")
         return self.preflight_result
 
@@ -60,7 +60,15 @@ def request_for_fixture_pair(tmp_path: Path, *, output: Path | None = None) -> C
         new=str(new),
         output=str(output or (tmp_path / "out")),
         classification=DataClassification.APPROVED_INTERNAL,
-        model="gemini-3.5-flash",
+        model="vendor/model",
+    )
+
+
+def settings_for_test(*, max_packet_chars: int = 40_000) -> HarnessSettings:
+    return HarnessSettings(
+        openrouter_api_key="test-key",
+        openrouter_model="vendor/model",
+        max_packet_chars=max_packet_chars,
     )
 
 
@@ -88,9 +96,9 @@ def quota_failure(packet: AssessmentPacket) -> PacketResult:
 
 def test_pipeline_runs_stages_in_order(tmp_path: Path) -> None:
     request = request_for_fixture_pair(tmp_path)
-    runner = FakeGeminiRunner(valid_assessment)
+    runner = FakeOpenRouterRunner(valid_assessment)
 
-    result = run_comparison(request, runner)
+    result = run_comparison(request, runner, settings=settings_for_test())
 
     assert result.stage_order == (
         "preflight",
@@ -110,7 +118,7 @@ def test_pipeline_runs_stages_in_order(tmp_path: Path) -> None:
 
 def test_model_failure_propagates_to_run_status(tmp_path: Path) -> None:
     request = request_for_fixture_pair(tmp_path)
-    result = run_comparison(request, FakeGeminiRunner(quota_failure))
+    result = run_comparison(request, FakeOpenRouterRunner(quota_failure), settings=settings_for_test())
 
     assert result.run_status is RunStatus.INCOMPLETE
     assert result.assessment is not None
@@ -139,8 +147,8 @@ def test_pipeline_reports_skipped_oversized_packets_as_incomplete(
 
     result = run_comparison(
         request,
-        FakeGeminiRunner(valid_assessment),
-        settings=HarnessSettings(max_packet_chars=40_000),
+        FakeOpenRouterRunner(valid_assessment),
+        settings=settings_for_test(),
     )
 
     assert result.run_status is RunStatus.INCOMPLETE
@@ -148,8 +156,8 @@ def test_pipeline_reports_skipped_oversized_packets_as_incomplete(
     assert result.assessment.skipped_packets == (skipped,)
     assess_stage = next(stage for stage in result.stages if stage.name == "assess")
     assert assess_stage.error_code == "oversized_packet_skipped"
-    assert result.metadata["settings"]["provider"] == "antigravity"
-    assert result.metadata["settings"]["antigravity_model"] == "Gemini 3.5 Flash (High)"
+    assert result.metadata["settings"]["provider"] == "openrouter"
+    assert result.metadata["settings"]["openrouter_model"] == "vendor/model"
     assert result.metadata["settings"]["max_packet_chars"] == 40_000
     assert result.verification is not None
     assert not result.verification.complete
@@ -157,8 +165,8 @@ def test_pipeline_reports_skipped_oversized_packets_as_incomplete(
 
 def test_repeated_runs_are_structurally_equivalent(tmp_path: Path) -> None:
     request = request_for_fixture_pair(tmp_path)
-    first = run_comparison(request, FakeGeminiRunner(valid_assessment))
-    second = run_comparison(request, FakeGeminiRunner(valid_assessment))
+    first = run_comparison(request, FakeOpenRouterRunner(valid_assessment), settings=settings_for_test())
+    second = run_comparison(request, FakeOpenRouterRunner(valid_assessment), settings=settings_for_test())
 
     def structural_finding_view(result: PipelineResult) -> object:
         return (
@@ -180,11 +188,11 @@ def test_input_rejection_precedes_output_artifacts(tmp_path: Path) -> None:
         new=str(tmp_path / "missing-new.pdf"),
         output=str(output),
         classification=DataClassification.APPROVED_INTERNAL,
-        model="gemini-3.5-flash",
+        model="vendor/model",
     )
-    runner = FakeGeminiRunner(valid_assessment)
+    runner = FakeOpenRouterRunner(valid_assessment)
 
-    result = run_comparison(request, runner)
+    result = run_comparison(request, runner, settings=settings_for_test())
 
     assert result.run_status is RunStatus.INCOMPLETE
     assert result.stages[0].name == "preflight"
@@ -200,33 +208,37 @@ def test_input_rejection_precedes_output_artifacts(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "preflight",
     (
-        GeminiPreflight(
+        LlmPreflight(
             complete=False,
-            executable=None,
+            executable="openrouter",
             version=None,
-            model="gemini-3.5-flash",
-            error_code="executable_not_found",
+            model="vendor/model",
+            error_code="openrouter_unavailable",
         ),
-        GeminiPreflight(
+        LlmPreflight(
             complete=True,
-            executable="/usr/local/bin/gemini",
-            version="0.46.0",
-            model="gemini-3.5-pro",
+            executable="openrouter",
+            version="chat-completions",
+            model="other/model",
             error_code=None,
         ),
     ),
     ids=("failed", "model-mismatch"),
 )
 def test_failed_preflight_does_not_create_requested_output(
-    tmp_path: Path, preflight: GeminiPreflight
+    tmp_path: Path, preflight: LlmPreflight
 ) -> None:
     request = request_for_fixture_pair(tmp_path)
 
-    result = run_comparison(request, FakeGeminiRunner(valid_assessment, preflight=preflight))
+    result = run_comparison(
+        request,
+        FakeOpenRouterRunner(valid_assessment, preflight=preflight),
+        settings=settings_for_test(),
+    )
 
     assert result.run_status is RunStatus.INCOMPLETE
     assert result.stages[-1].name == "preflight"
-    assert result.stages[-1].error_code in {"executable_not_found", "model_mismatch"}
+    assert result.stages[-1].error_code in {"openrouter_unavailable", "model_mismatch"}
     assert not Path(request.output).exists()
     assert "artifact_paths" not in result.metadata
     recovery_dir = Path(result.metadata["recovery_dir"])
@@ -236,7 +248,7 @@ def test_failed_preflight_does_not_create_requested_output(
 
 def test_stage_snapshots_are_recoverable_and_safe(tmp_path: Path) -> None:
     request = request_for_fixture_pair(tmp_path)
-    result = run_comparison(request, FakeGeminiRunner(valid_assessment))
+    result = run_comparison(request, FakeOpenRouterRunner(valid_assessment), settings=settings_for_test())
 
     snapshot_dir = Path(result.metadata["recovery_dir"])
     snapshots = sorted(snapshot_dir.glob("*.json"))
@@ -253,14 +265,14 @@ def test_keyboard_interrupt_writes_incomplete_recovery_metadata(
 ) -> None:
     request = request_for_fixture_pair(tmp_path)
 
-    class InterruptingRunner(FakeGeminiRunner):
-        def preflight(self) -> GeminiPreflight:
+    class InterruptingRunner(FakeOpenRouterRunner):
+        def preflight(self) -> LlmPreflight:
             raise KeyboardInterrupt
 
     runner = InterruptingRunner(valid_assessment)
 
     with pytest.raises(KeyboardInterrupt):
-        run_comparison(request, runner)
+        run_comparison(request, runner, settings=settings_for_test())
 
     recovery_dirs = list(tmp_path.glob(".benefits-compare-run-*"))
     assert recovery_dirs

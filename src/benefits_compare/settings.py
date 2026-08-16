@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from packaging.version import Version
+TIMEOUT_MIN_SECONDS = 30
+TIMEOUT_MAX_SECONDS = 600
+DEFAULT_MAX_PACKET_CHARS = 40_000
+MAX_PACKET_CHARS_MIN = 1_000
+MAX_PACKET_CHARS_MAX = 1_000_000
+DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 PROHIBITED_AUTH_VARS = (
     "GEMINI_API_KEY",
@@ -12,20 +17,23 @@ PROHIBITED_AUTH_VARS = (
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GOOGLE_CLOUD_PROJECT",
     "GOOGLE_CLOUD_PROJECT_ID",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_VERTEX_AI_PROJECT",
+    "GOOGLE_VERTEX_AI_LOCATION",
+    "GOOGLE_VERTEX_BASE_URL",
+    "GCLOUD_PROJECT",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "OTLP_GOOGLE_CLOUD_PROJECT",
 )
 
-TIMEOUT_MIN_SECONDS = 30
-TIMEOUT_MAX_SECONDS = 600
-ATTEMPTS_MIN = 1
-ATTEMPTS_MAX = 5
-DEFAULT_MAX_PACKET_CHARS = 40_000
-MAX_PACKET_CHARS_MIN = 1_000
-MAX_PACKET_CHARS_MAX = 1_000_000
-PINNED_GEMINI_MODEL = "gemini-3.5-flash"
-PROVIDER_ANTIGRAVITY = "antigravity"
-PROVIDER_GEMINI_CLI = "gemini-cli"
-SUPPORTED_PROVIDERS = (PROVIDER_ANTIGRAVITY, PROVIDER_GEMINI_CLI)
-DEFAULT_ANTIGRAVITY_MODEL = "Gemini 3.5 Flash (High)"
+LEGACY_PROVIDER_VARS = (
+    "BENEFITS_COMPARE_PROVIDER",
+    "BENEFITS_COMPARE_AGY_BIN",
+    "BENEFITS_COMPARE_AGY_MODEL",
+    "BENEFITS_COMPARE_GEMINI_BIN",
+    "BENEFITS_COMPARE_MODEL",
+    "BENEFITS_COMPARE_ATTEMPTS",
+)
 
 
 class ConfigurationError(ValueError):
@@ -34,16 +42,13 @@ class ConfigurationError(ValueError):
 
 @dataclass(frozen=True)
 class HarnessSettings:
-    provider: str = PROVIDER_ANTIGRAVITY
-    antigravity_executable: str = "agy"
-    antigravity_model: str = DEFAULT_ANTIGRAVITY_MODEL
-    gemini_executable: str = "gemini"
-    gemini_model: str = PINNED_GEMINI_MODEL
-    minimum_antigravity_version: Version = field(default_factory=lambda: Version("1.1.4"))
-    minimum_gemini_version: Version = field(default_factory=lambda: Version("0.46.0"))
-    allow_paid_overage: bool = False
+    # Empty defaults keep deterministic alignment helpers constructible. The
+    # CLI boundary and ``from_env`` always require both OpenRouter values.
+    openrouter_api_key: str = ""
+    openrouter_model: str = ""
+    openrouter_base_url: str = DEFAULT_OPENROUTER_BASE_URL
     packet_timeout_seconds: int = 180
-    max_packet_attempts: int = 2
+    max_packet_attempts: int = 1
     max_packet_chars: int = DEFAULT_MAX_PACKET_CHARS
     alignment_threshold: float = 0.72
     ambiguity_margin: float = 0.08
@@ -51,26 +56,32 @@ class HarnessSettings:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> HarnessSettings:
         values = os.environ if env is None else env
-        blocked = tuple(name for name in PROHIBITED_AUTH_VARS if values.get(name))
-        if blocked:
+        legacy = tuple(
+            name
+            for name in (*LEGACY_PROVIDER_VARS, *PROHIBITED_AUTH_VARS)
+            if values.get(name)
+        )
+        if legacy:
             raise ConfigurationError(
-                f"Prohibited Gemini authentication variables: {', '.join(blocked)}"
+                f"Legacy provider or authentication variables are no longer supported: "
+                f"{', '.join(legacy)}"
             )
-        gemini_model = values.get("BENEFITS_COMPARE_MODEL", PINNED_GEMINI_MODEL)
-        if gemini_model != PINNED_GEMINI_MODEL:
-            raise ConfigurationError(
-                f"BENEFITS_COMPARE_MODEL must be exactly {PINNED_GEMINI_MODEL}"
-            )
-        provider = values.get("BENEFITS_COMPARE_PROVIDER", PROVIDER_ANTIGRAVITY)
-        if provider not in SUPPORTED_PROVIDERS:
-            supported = ", ".join(SUPPORTED_PROVIDERS)
-            raise ConfigurationError(f"BENEFITS_COMPARE_PROVIDER must be one of: {supported}")
+
+        api_key = values.get("OPENROUTER_API_KEY", "").strip()
+        if not api_key:
+            raise ConfigurationError("OPENROUTER_API_KEY is required")
+        model = values.get("BENEFITS_COMPARE_OPENROUTER_MODEL", "").strip()
+        if not model:
+            raise ConfigurationError("BENEFITS_COMPARE_OPENROUTER_MODEL is required")
+
+        base_url = values.get("BENEFITS_COMPARE_OPENROUTER_BASE_URL", DEFAULT_OPENROUTER_BASE_URL)
+        if not base_url.startswith("https://"):
+            raise ConfigurationError("BENEFITS_COMPARE_OPENROUTER_BASE_URL must use https")
+
         return cls(
-            provider=provider,
-            antigravity_executable=values.get("BENEFITS_COMPARE_AGY_BIN", "agy"),
-            antigravity_model=values.get("BENEFITS_COMPARE_AGY_MODEL", DEFAULT_ANTIGRAVITY_MODEL),
-            gemini_executable=values.get("BENEFITS_COMPARE_GEMINI_BIN", "gemini"),
-            gemini_model=gemini_model,
+            openrouter_api_key=api_key,
+            openrouter_model=model,
+            openrouter_base_url=base_url,
             packet_timeout_seconds=_parse_bounded_int(
                 values,
                 "BENEFITS_COMPARE_TIMEOUT",
@@ -78,13 +89,7 @@ class HarnessSettings:
                 minimum=TIMEOUT_MIN_SECONDS,
                 maximum=TIMEOUT_MAX_SECONDS,
             ),
-            max_packet_attempts=_parse_bounded_int(
-                values,
-                "BENEFITS_COMPARE_ATTEMPTS",
-                default=2,
-                minimum=ATTEMPTS_MIN,
-                maximum=ATTEMPTS_MAX,
-            ),
+            max_packet_attempts=1,
             max_packet_chars=_parse_bounded_int(
                 values,
                 "BENEFITS_COMPARE_MAX_PACKET_CHARS",

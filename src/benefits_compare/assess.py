@@ -37,7 +37,7 @@ _REPAIR_TRUNCATION_MARKER = "[RAW_RESPONSE_TRUNCATED_TO_PACKET_LIMIT]"
 
 class AssessmentRunner(Protocol):
     def run(self, packet: AssessmentPacket) -> PacketResult:
-        """Run one packet through the already-preflighted Gemini runner."""
+        """Run one packet through the already-preflighted LLM runner."""
 
 
 @dataclass(frozen=True)
