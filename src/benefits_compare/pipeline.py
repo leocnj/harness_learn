@@ -342,6 +342,7 @@ def run_comparison(
                 alignments,
                 candidates,
                 max_serialized_chars=effective_settings.max_packet_chars,
+                max_absence_packet_chars=effective_settings.max_absence_packet_chars,
             )
             assessment = assess_packets(
                 packet_build.packets,
@@ -723,6 +724,7 @@ def _settings_metadata(
         "packet_timeout_seconds": settings.packet_timeout_seconds,
         "max_packet_attempts": settings.max_packet_attempts,
         "max_packet_chars": settings.max_packet_chars,
+        "max_absence_packet_chars": settings.max_absence_packet_chars,
     }
 
 

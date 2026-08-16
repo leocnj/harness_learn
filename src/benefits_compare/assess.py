@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
+import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
@@ -24,15 +26,18 @@ from benefits_compare.contracts import (
     SectionAlignment,
     SkippedAssessmentPacket,
 )
+from benefits_compare.packet_json import safe_packet_json
 from benefits_compare.rubric import baseline_materiality
-from benefits_compare.settings import DEFAULT_MAX_PACKET_CHARS
+from benefits_compare.settings import DEFAULT_MAX_ABSENCE_PACKET_CHARS, DEFAULT_MAX_PACKET_CHARS
 
 DEFAULT_MAX_SERIALIZED_CHARS = DEFAULT_MAX_PACKET_CHARS
+DEFAULT_MAX_ABSENCE_SERIALIZED_CHARS = DEFAULT_MAX_ABSENCE_PACKET_CHARS
 RESOURCE_DIR = Path(__file__).with_name("resources")
 ASSESS_PROMPT = (RESOURCE_DIR / "assess.md").read_text(encoding="utf-8")
 REPAIR_PROMPT = (RESOURCE_DIR / "repair.md").read_text(encoding="utf-8")
 _FOOTNOTE_PATTERN = re.compile(r"^\s*(\d+)[.)]?\s+")
 _REPAIR_TRUNCATION_MARKER = "[RAW_RESPONSE_TRUNCATED_TO_PACKET_LIMIT]"
+LOGGER = logging.getLogger(__name__)
 
 
 class AssessmentRunner(Protocol):
@@ -77,6 +82,7 @@ def build_packets(
     candidates: Sequence[CandidateFinding],
     *,
     max_serialized_chars: int = DEFAULT_MAX_SERIALIZED_CHARS,
+    max_absence_packet_chars: int = DEFAULT_MAX_ABSENCE_SERIALIZED_CHARS,
 ) -> list[AssessmentPacket]:
     """Build deterministic, top-level-bounded assessment packets.
 
@@ -92,6 +98,7 @@ def build_packets(
             alignments,
             candidates,
             max_serialized_chars=max_serialized_chars,
+            max_absence_packet_chars=max_absence_packet_chars,
             skip_oversized=False,
         ).packets
     )
@@ -104,6 +111,7 @@ def build_packets_with_skips(
     candidates: Sequence[CandidateFinding],
     *,
     max_serialized_chars: int = DEFAULT_MAX_SERIALIZED_CHARS,
+    max_absence_packet_chars: int = DEFAULT_MAX_ABSENCE_SERIALIZED_CHARS,
 ) -> PacketBuildResult:
     """Build packets and report indivisible oversized units as skipped."""
 
@@ -113,6 +121,7 @@ def build_packets_with_skips(
         alignments,
         candidates,
         max_serialized_chars=max_serialized_chars,
+        max_absence_packet_chars=max_absence_packet_chars,
         skip_oversized=True,
     )
 
@@ -124,10 +133,14 @@ def _build_packets(
     candidates: Sequence[CandidateFinding],
     *,
     max_serialized_chars: int,
+    max_absence_packet_chars: int,
     skip_oversized: bool,
 ) -> PacketBuildResult:
     if max_serialized_chars <= 0:
         raise ValueError("max_serialized_chars must be positive")
+    if max_absence_packet_chars <= 0:
+        raise ValueError("max_absence_packet_chars must be positive")
+    max_absence_packet_chars = min(max_absence_packet_chars, max_serialized_chars)
 
     old_sections = {section.section_id: section for section in old.sections}
     new_sections = {section.section_id: section for section in new.sections}
@@ -235,6 +248,7 @@ def _build_packets(
                     top_level,
                     _split_alignment(data),
                     max_serialized_chars,
+                    max_absence_packet_chars,
                     skip_oversized=skip_oversized,
                 )
                 packets.extend(packed.packets)
@@ -243,6 +257,7 @@ def _build_packets(
             top_level,
             [unit for unit in unassigned_units if unit.top_level_section == top_level],
             max_serialized_chars,
+            max_absence_packet_chars,
             skip_oversized=skip_oversized,
         )
         packets.extend(packed.packets)
@@ -255,6 +270,7 @@ def _pack_units(
     top_level: str,
     units: Sequence[_PacketUnit],
     max_serialized_chars: int,
+    max_absence_packet_chars: int,
     *,
     skip_oversized: bool = False,
 ) -> PacketBuildResult:
@@ -262,14 +278,20 @@ def _pack_units(
         top_level,
         units,
         max_serialized_chars,
+        max_absence_packet_chars,
         skip_oversized=skip_oversized,
     )
+
+
+def _packet_chars(packet: AssessmentPacket) -> int:
+    return len(safe_packet_json(packet))
 
 
 def _pack_units_with_policy(
     top_level: str,
     units: Sequence[_PacketUnit],
     max_serialized_chars: int,
+    max_absence_packet_chars: int,
     *,
     skip_oversized: bool,
 ) -> PacketBuildResult:
@@ -277,35 +299,185 @@ def _pack_units_with_policy(
     skipped_packets: list[SkippedAssessmentPacket] = []
     current: list[_PacketUnit] = []
     for unit in sorted(units, key=_unit_sort_key):
-        trial = [*current, unit]
-        packet = _packet_from_units(top_level, trial)
-        if len(packet.model_dump_json()) <= max_serialized_chars:
-            current = trial
-            continue
-        if current:
-            packets.append(_packet_from_units(top_level, current))
-            current = []
         single = _packet_from_units(top_level, [unit])
-        if len(single.model_dump_json()) > max_serialized_chars:
-            if skip_oversized:
-                serialized_chars = len(single.model_dump_json())
-                skipped_packets.append(
-                    SkippedAssessmentPacket(
-                        packet_id=single.packet_id,
-                        top_level_section=top_level,
-                        serialized_chars=serialized_chars,
-                        max_serialized_chars=max_serialized_chars,
-                        reason="max_serialized_chars_exceeded",
-                    )
-                )
-                continue
-            raise ValueError(
-                f"indivisible assessment unit exceeds {max_serialized_chars} serialized characters"
+        unit_limit = max_serialized_chars if unit.candidates else max_absence_packet_chars
+        if _packet_chars(single) > unit_limit:
+            split_units = _split_oversized_unit(
+                unit,
+                max_serialized_chars,
+                max_absence_packet_chars,
             )
-        current = [unit]
+            if split_units is None:
+                if current:
+                    packets.append(_packet_from_units(top_level, current))
+                    current = []
+                if skip_oversized:
+                    serialized_chars = _packet_chars(single)
+                    skipped_packets.append(
+                        SkippedAssessmentPacket(
+                            packet_id=single.packet_id,
+                            top_level_section=top_level,
+                            serialized_chars=serialized_chars,
+                            max_serialized_chars=unit_limit,
+                            reason="max_serialized_chars_exceeded",
+                        )
+                    )
+                    continue
+                raise ValueError(
+                    f"indivisible assessment unit exceeds {max_serialized_chars} serialized characters"
+                )
+            units_to_pack = split_units
+        else:
+            units_to_pack = (unit,)
+
+        for unit_to_pack in units_to_pack:
+            trial = [*current, unit_to_pack]
+            packet = _packet_from_units(top_level, trial)
+            trial_limit = (
+                max_serialized_chars
+                if any(item.candidates for item in trial)
+                else max_absence_packet_chars
+            )
+            if _packet_chars(packet) <= trial_limit:
+                current = trial
+                continue
+            if current:
+                packets.append(_packet_from_units(top_level, current))
+            current = [unit_to_pack]
     if current:
         packets.append(_packet_from_units(top_level, current))
     return PacketBuildResult(tuple(packets), tuple(skipped_packets))
+
+
+def _split_oversized_unit(
+    unit: _PacketUnit,
+    max_serialized_chars: int,
+    max_absence_packet_chars: int,
+) -> tuple[_PacketUnit, ...] | None:
+    """Split a candidate-bearing unit without dropping its evidence context."""
+
+    if not unit.candidates:
+        return _split_evidence_residual(unit, unit.evidence, max_absence_packet_chars)
+
+    candidate_units: list[_PacketUnit] = []
+    candidate_evidence_ids: set[str] = set()
+    for candidate in sorted(unit.candidates, key=lambda item: item.finding_id):
+        evidence_ids = set(candidate.old_evidence_ids + candidate.new_evidence_ids)
+        candidate_evidence_ids.update(evidence_ids)
+        candidate_unit = _slice_unit(
+            unit,
+            candidates=(candidate,),
+            evidence=tuple(item for item in unit.evidence if item.evidence_id in evidence_ids),
+            unit_key_suffix=("candidate", candidate.finding_id),
+        )
+        if _packet_chars(_packet_from_units(unit.top_level_section, [candidate_unit])) > (
+            max_serialized_chars
+        ):
+            return None
+        candidate_units.append(candidate_unit)
+
+    residual_evidence = tuple(
+        item for item in unit.evidence if item.evidence_id not in candidate_evidence_ids
+    )
+    residual_units = _split_evidence_residual(
+        unit,
+        residual_evidence,
+        max_absence_packet_chars,
+    )
+    if residual_units is None:
+        return None
+    return (*candidate_units, *residual_units)
+
+
+def _split_evidence_residual(
+    unit: _PacketUnit,
+    evidence: Sequence[EvidenceRef],
+    max_serialized_chars: int,
+) -> tuple[_PacketUnit, ...] | None:
+    if not evidence:
+        return ()
+
+    chunks: list[_PacketUnit] = []
+    current: list[EvidenceRef] = []
+    for item in evidence:
+        trial = [*current, item]
+        trial_unit = _slice_unit(
+            unit,
+            candidates=(),
+            evidence=tuple(trial),
+            unit_key_suffix=("evidence", item.evidence_id),
+        )
+        if _packet_chars(_packet_from_units(unit.top_level_section, [trial_unit])) <= (
+            max_serialized_chars
+        ):
+            current = trial
+            continue
+        if not current:
+            return None
+        chunks.append(
+            _slice_unit(
+                unit,
+                candidates=(),
+                evidence=tuple(current),
+                unit_key_suffix=("evidence", current[0].evidence_id),
+            )
+        )
+        current = [item]
+
+    if current:
+        chunks.append(
+            _slice_unit(
+                unit,
+                candidates=(),
+                evidence=tuple(current),
+                unit_key_suffix=("evidence", current[0].evidence_id),
+            )
+        )
+    return tuple(chunks)
+
+
+def _slice_unit(
+    unit: _PacketUnit,
+    *,
+    candidates: Sequence[CandidateFinding],
+    evidence: Sequence[EvidenceRef],
+    unit_key_suffix: tuple[str, ...],
+) -> _PacketUnit:
+    evidence = _unique_evidence(evidence)
+    evidence_ids = {item.evidence_id for item in evidence}
+    facts_by_side = {
+        side: tuple(
+            fact
+            for fact_side, fact in unit.facts
+            if fact_side == side and (not fact.evidence_ids or evidence_ids.intersection(fact.evidence_ids))
+        )
+        for side in ("old", "new")
+    }
+    facts = tuple(
+        [("old", fact) for fact in _bounded_facts(facts_by_side["old"], evidence_ids)]
+        + [("new", fact) for fact in _bounded_facts(facts_by_side["new"], evidence_ids)]
+    )
+    sections = tuple(
+        (
+            side,
+            _bounded_section(
+                section,
+                tuple(fact for fact_side, fact in facts if fact_side == side),
+                evidence_ids,
+            ),
+        )
+        for side, section in unit.sections
+    )
+    return _PacketUnit(
+        top_level_section=unit.top_level_section,
+        alignment_ids=unit.alignment_ids,
+        candidates=tuple(sorted(candidates, key=lambda item: item.finding_id)),
+        evidence=evidence,
+        facts=facts,
+        sections=sections,
+        alignments=unit.alignments,
+        unit_key=(*unit.unit_key, *unit_key_suffix),
+    )
 
 
 def assess_packets(
@@ -315,7 +487,7 @@ def assess_packets(
     max_serialized_chars: int = DEFAULT_MAX_SERIALIZED_CHARS,
     skipped_packets: Sequence[SkippedAssessmentPacket] = (),
 ) -> AssessmentBatch:
-    """Assess packets, repairing one malformed inner schema at most once."""
+    """Assess packets, repairing one malformed model response at most once."""
 
     if max_serialized_chars <= 0:
         raise ValueError("max_serialized_chars must be positive")
@@ -326,13 +498,53 @@ def assess_packets(
     }
     merged: dict[str, AssessedFinding] = {}
 
-    for packet in packets:
-        initial = runner.run(packet)
+    total_packets = len(packets)
+    for packet_index, packet in enumerate(packets, start=1):
+        started_at = time.monotonic()
+        serialized_chars = _packet_chars(packet)
+        LOGGER.info(
+            "LLM packet started packet_id=%s index=%d/%d section=%s candidates=%d "
+            "serialized_chars=%d",
+            packet.packet_id,
+            packet_index,
+            total_packets,
+            packet.top_level_section,
+            len(packet.candidates),
+            serialized_chars,
+        )
+        try:
+            initial = runner.run(packet)
+        except Exception as exc:
+            LOGGER.error(
+                "LLM packet failed packet_id=%s index=%d/%d error_type=%s elapsed_ms=%d",
+                packet.packet_id,
+                packet_index,
+                total_packets,
+                type(exc).__name__,
+                int((time.monotonic() - started_at) * 1000),
+            )
+            raise
         result = initial
         model_packet_id = packet.packet_id
         if _needs_schema_repair(initial):
+            LOGGER.info(
+                "LLM packet schema repair started packet_id=%s index=%d/%d error_code=%s",
+                packet.packet_id,
+                packet_index,
+                total_packets,
+                initial.error_code or "unknown",
+            )
             repair_packet = _repair_packet(packet, initial, max_serialized_chars)
             repaired = runner.run(repair_packet)
+            LOGGER.info(
+                "LLM packet schema repair completed packet_id=%s index=%d/%d complete=%s "
+                "error_code=%s",
+                packet.packet_id,
+                packet_index,
+                total_packets,
+                repaired.complete,
+                repaired.error_code or "none",
+            )
             model_packet_id = packet.packet_id
             result = _normalize_packet_result(
                 repaired,
@@ -351,6 +563,18 @@ def assess_packets(
             )
         else:
             result = _normalize_packet_result(initial, packet.packet_id)
+
+        LOGGER.info(
+            "LLM packet completed packet_id=%s index=%d/%d complete=%s findings=%d "
+            "error_code=%s elapsed_ms=%d",
+            packet.packet_id,
+            packet_index,
+            total_packets,
+            result.complete,
+            len(result.findings),
+            result.error_code or "none",
+            int((time.monotonic() - started_at) * 1000),
+        )
 
         packet_results.append(result)
         if result.complete:
@@ -922,7 +1146,11 @@ def _packet_id(
 
 
 def _needs_schema_repair(result: PacketResult) -> bool:
-    return not result.complete and result.error_code == "malformed_inner_schema"
+    return not result.complete and result.error_code in {
+        "malformed_inner_schema",
+        "openrouter_malformed_response",
+        "openrouter_schema_invalid",
+    }
 
 
 def _repair_packet(
@@ -951,7 +1179,7 @@ def _repair_packet(
         return packet.model_copy(update={"rubric": rubric})
 
     def fits(rubric: str) -> bool:
-        return len(packet_for(rubric).model_dump_json()) <= max_serialized_chars
+        return _packet_chars(packet_for(rubric)) <= max_serialized_chars
 
     full_rubric = f"{rubric_prefix}{validation_errors}{response_prefix}{original_response}"
     if fits(full_rubric):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import pytest
@@ -127,6 +128,24 @@ def test_cli_loads_dotenv_without_overwriting_explicit_environment(
 
     assert main(valid_args(tmp_path)) == 0
     assert calls == [False]
+
+
+def test_cli_configures_safe_info_logging(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        "benefits_compare.cli.logging.basicConfig",
+        lambda **kwargs: calls.append(kwargs),
+    )
+    monkeypatch.setattr("benefits_compare.cli.build_runner", lambda settings: object())
+    monkeypatch.setattr(
+        "benefits_compare.cli.run_comparison",
+        lambda *_args: complete_result(tmp_path),
+    )
+
+    assert main(valid_args(tmp_path)) == 0
+    assert calls
+    assert calls[0]["level"] == logging.INFO
+    assert "%(message)s" in str(calls[0]["format"])
 
 
 def test_cli_incomplete_result_uses_exit_code_three(tmp_path: Path, monkeypatch, capsys) -> None:

@@ -12,11 +12,12 @@ from benefits_compare.openrouter import OpenRouterRunner, build_request_body
 from benefits_compare.settings import HarnessSettings
 
 
-def settings() -> HarnessSettings:
+def settings(*, attempts: int = 2) -> HarnessSettings:
     return HarnessSettings(
         openrouter_api_key="test-key",
         openrouter_model="vendor/model",
         packet_timeout_seconds=180,
+        max_packet_attempts=attempts,
     )
 
 
@@ -86,6 +87,19 @@ def test_packet_request_is_bounded_and_does_not_leak_local_paths() -> None:
     }
 
 
+def test_response_body_read_logs_safe_progress(caplog) -> None:
+    caplog.set_level("INFO", logger="benefits_compare.openrouter")
+
+    OpenRouterRunner(settings(), transport=RecordingTransport()).run(packet())
+
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert "OpenRouter response body read started" in messages
+    assert "OpenRouter response body read completed" in messages
+    assert "response_bytes=" in messages
+    assert "packet-1" in messages
+    assert "findings" not in messages
+
+
 def test_preflight_is_local_and_does_not_call_transport() -> None:
     transport = RecordingTransport()
     runner = OpenRouterRunner(settings(), transport=transport)
@@ -101,15 +115,9 @@ def test_preflight_is_local_and_does_not_call_transport() -> None:
 
 @pytest.mark.parametrize(
     ("status", "error_code"),
-    [
-        (401, "openrouter_auth_failed"),
-        (402, "openrouter_credit_or_payment_required"),
-        (408, "openrouter_timeout"),
-        (429, "openrouter_rate_limited"),
-        (500, "openrouter_http_error"),
-    ],
+    [(401, "openrouter_auth_failed"), (402, "openrouter_credit_or_payment_required")],
 )
-def test_http_failures_are_mapped_without_retry(status: int, error_code: str) -> None:
+def test_non_retryable_http_failures_are_not_retried(status: int, error_code: str) -> None:
     class FailingTransport:
         def __init__(self) -> None:
             self.calls = 0
@@ -119,12 +127,50 @@ def test_http_failures_are_mapped_without_retry(status: int, error_code: str) ->
             raise HTTPError(request.full_url, status, "provider failure", {}, io.BytesIO())
 
     transport = FailingTransport()
-    result = OpenRouterRunner(settings(), transport=transport).run(packet())
+    result = OpenRouterRunner(settings(attempts=2), transport=transport).run(packet())
 
     assert result.complete is False
     assert result.error_code == error_code
     assert transport.calls == 1
-    assert result.stats == {}
+    assert result.stats == {"http_status": status}
+
+
+@pytest.mark.parametrize("failure", ["network", 408, 429, 500])
+def test_transient_failures_retry_once_then_succeed(failure: str | int) -> None:
+    class FlakyTransport:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self, request, timeout: int) -> Response:
+            self.calls += 1
+            if self.calls == 1:
+                if failure == "network":
+                    raise URLError("temporary network failure")
+                raise HTTPError(request.full_url, failure, "temporary provider failure", {}, io.BytesIO())
+            return Response(
+                {
+                    "id": "request-1",
+                    "model": "vendor/model",
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"content": '{"packet_id":"packet-1","findings":[]}'},
+                        }
+                    ],
+                }
+            )
+
+    sleeps: list[float] = []
+    transport = FlakyTransport()
+    result = OpenRouterRunner(
+        settings(attempts=2), transport=transport, sleep=sleeps.append
+    ).run(packet())
+
+    assert result.complete is True
+    assert transport.calls == 2
+    assert sleeps == [1.0]
+    assert result.stats["retry_attempts"] == 1
 
 
 def test_network_and_timeout_failures_are_safe() -> None:
@@ -196,10 +242,43 @@ def test_provider_reported_model_must_match_requested_model() -> None:
     assert result.error_code == "openrouter_model_mismatch"
 
 
+def test_finish_reasons_are_recorded_without_response_text() -> None:
+    payload = {
+        "model": "vendor/model",
+        "choices": [
+            {
+                "finish_reason": "length",
+                "native_finish_reason": "max_tokens",
+                "message": {"content": '{"packet_id":"packet-1","findings":[]}'},
+            }
+        ],
+    }
+
+    result = OpenRouterRunner(settings(), transport=RecordingTransport(payload)).run(packet())
+
+    assert result.complete is True
+    assert result.stats["finish_reason"] == "length"
+    assert result.stats["native_finish_reason"] == "max_tokens"
+    assert "content" not in result.stats
+
+
 def test_build_request_body_contains_only_expected_provider_fields() -> None:
     body = build_request_body(packet(), "vendor/model")
 
-    assert set(body) == {"model", "messages", "response_format", "temperature"}
+    assert set(body) == {
+        "model",
+        "messages",
+        "response_format",
+        "plugins",
+        "temperature",
+        "stream",
+        "max_tokens",
+        "provider",
+    }
     assert body["temperature"] == 0
+    assert body["stream"] is False
+    assert body["max_tokens"] == 4096
+    assert body["provider"] == {"require_parameters": True}
+    assert body["plugins"] == [{"id": "response-healing"}]
     assert body["messages"][0]["role"] == "system"
     assert body["messages"][1]["role"] == "user"

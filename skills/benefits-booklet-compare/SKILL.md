@@ -33,6 +33,12 @@ classification. If `--model` is supplied, it must exactly match
 `BENEFITS_COMPARE_OPENROUTER_MODEL` from `.env`. There is no model default or
 silent provider fallback.
 
+Large evidence-only absence-search packets use a separate default bound of
+`24000` characters via `BENEFITS_COMPARE_MAX_ABSENCE_PACKET_CHARS`. Transient
+OpenRouter failures are retried up to two total attempts by default; this can
+be bounded from `1` through `3` with
+`BENEFITS_COMPARE_OPENROUTER_ATTEMPTS`.
+
 Only already-bounded assessment-packet JSON, the fixed review instruction, and
 the response schema cross the OpenRouter boundary. Source PDFs, local paths,
 credentials, full prompts, and raw provider responses do not enter runtime

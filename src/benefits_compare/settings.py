@@ -7,8 +7,13 @@ from dataclasses import dataclass
 TIMEOUT_MIN_SECONDS = 30
 TIMEOUT_MAX_SECONDS = 600
 DEFAULT_MAX_PACKET_CHARS = 40_000
+DEFAULT_MAX_ABSENCE_PACKET_CHARS = 24_000
 MAX_PACKET_CHARS_MIN = 1_000
 MAX_PACKET_CHARS_MAX = 1_000_000
+MAX_ATTEMPTS_MIN = 1
+MAX_ATTEMPTS_MAX = 3
+MAX_ABSENCE_PACKET_CHARS_MIN = 1_000
+MAX_ABSENCE_PACKET_CHARS_MAX = 40_000
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 PROHIBITED_AUTH_VARS = (
@@ -48,8 +53,9 @@ class HarnessSettings:
     openrouter_model: str = ""
     openrouter_base_url: str = DEFAULT_OPENROUTER_BASE_URL
     packet_timeout_seconds: int = 180
-    max_packet_attempts: int = 1
+    max_packet_attempts: int = 2
     max_packet_chars: int = DEFAULT_MAX_PACKET_CHARS
+    max_absence_packet_chars: int = DEFAULT_MAX_ABSENCE_PACKET_CHARS
     alignment_threshold: float = 0.72
     ambiguity_margin: float = 0.08
 
@@ -89,13 +95,26 @@ class HarnessSettings:
                 minimum=TIMEOUT_MIN_SECONDS,
                 maximum=TIMEOUT_MAX_SECONDS,
             ),
-            max_packet_attempts=1,
+            max_packet_attempts=_parse_bounded_int(
+                values,
+                "BENEFITS_COMPARE_OPENROUTER_ATTEMPTS",
+                default=2,
+                minimum=MAX_ATTEMPTS_MIN,
+                maximum=MAX_ATTEMPTS_MAX,
+            ),
             max_packet_chars=_parse_bounded_int(
                 values,
                 "BENEFITS_COMPARE_MAX_PACKET_CHARS",
                 default=DEFAULT_MAX_PACKET_CHARS,
                 minimum=MAX_PACKET_CHARS_MIN,
                 maximum=MAX_PACKET_CHARS_MAX,
+            ),
+            max_absence_packet_chars=_parse_bounded_int(
+                values,
+                "BENEFITS_COMPARE_MAX_ABSENCE_PACKET_CHARS",
+                default=DEFAULT_MAX_ABSENCE_PACKET_CHARS,
+                minimum=MAX_ABSENCE_PACKET_CHARS_MIN,
+                maximum=MAX_ABSENCE_PACKET_CHARS_MAX,
             ),
         )
 

@@ -58,6 +58,11 @@ packets are never treated as no-change evidence. For a bounded exploratory run,
 set the variable explicitly, for example
 `BENEFITS_COMPARE_MAX_PACKET_CHARS=60000`.
 
+Evidence-only absence-search packets use the smaller
+`BENEFITS_COMPARE_MAX_ABSENCE_PACKET_CHARS` bound, which defaults to `24000`.
+Transient OpenRouter failures are retried up to two total attempts by default;
+override this with `BENEFITS_COMPARE_OPENROUTER_ATTEMPTS` from `1` through `3`.
+
 Only bounded assessment-packet JSON, the fixed review instruction, and the
 response schema are sent to OpenRouter. Source PDFs, filesystem paths,
 credentials, full prompts, and raw provider responses are not sent or stored as

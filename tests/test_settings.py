@@ -24,8 +24,9 @@ def test_openrouter_settings_have_safe_defaults() -> None:
     assert settings.openrouter_model == "vendor/model"
     assert settings.openrouter_base_url == "https://openrouter.ai/api/v1/chat/completions"
     assert settings.packet_timeout_seconds == 180
-    assert settings.max_packet_attempts == 1
+    assert settings.max_packet_attempts == 2
     assert settings.max_packet_chars == 40_000
+    assert settings.max_absence_packet_chars == 24_000
     assert settings.alignment_threshold == 0.72
     assert settings.ambiguity_margin == 0.08
 
@@ -37,13 +38,16 @@ def test_settings_allow_only_bounded_openrouter_overrides() -> None:
             "BENEFITS_COMPARE_OPENROUTER_MODEL": "vendor/model",
             "BENEFITS_COMPARE_TIMEOUT": "300",
             "BENEFITS_COMPARE_MAX_PACKET_CHARS": "60000",
+            "BENEFITS_COMPARE_MAX_ABSENCE_PACKET_CHARS": "18000",
+            "BENEFITS_COMPARE_OPENROUTER_ATTEMPTS": "3",
             "BENEFITS_COMPARE_OPENROUTER_BASE_URL": "https://example.test/chat",
         }
     )
 
     assert settings.packet_timeout_seconds == 300
-    assert settings.max_packet_attempts == 1
+    assert settings.max_packet_attempts == 3
     assert settings.max_packet_chars == 60_000
+    assert settings.max_absence_packet_chars == 18_000
     assert settings.openrouter_base_url == "https://example.test/chat"
 
 
@@ -79,6 +83,10 @@ def test_legacy_provider_settings_are_rejected(env_name: str) -> None:
         ("BENEFITS_COMPARE_TIMEOUT", "601"),
         ("BENEFITS_COMPARE_MAX_PACKET_CHARS", "999"),
         ("BENEFITS_COMPARE_MAX_PACKET_CHARS", "1000001"),
+        ("BENEFITS_COMPARE_MAX_ABSENCE_PACKET_CHARS", "999"),
+        ("BENEFITS_COMPARE_MAX_ABSENCE_PACKET_CHARS", "40001"),
+        ("BENEFITS_COMPARE_OPENROUTER_ATTEMPTS", "0"),
+        ("BENEFITS_COMPARE_OPENROUTER_ATTEMPTS", "4"),
     ],
 )
 def test_runtime_overrides_must_stay_within_bounds(env_name: str, raw_value: str) -> None:

@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
 
+import pytest
+
+from benefits_compare.align import align_inventories
 from benefits_compare.assess import assess_packets, build_packets, build_packets_with_skips
 from benefits_compare.contracts import (
     AlignmentStatus,
@@ -25,9 +29,14 @@ from benefits_compare.contracts import (
     SkippedAssessmentPacket,
     TableContext,
 )
+from benefits_compare.diff import detect_changes
+from benefits_compare.ingest import extract_pdf
+from benefits_compare.inventory import build_inventory
+from benefits_compare.openrouter import build_request_body
 
 SOURCE_OLD = "a" * 64
 SOURCE_NEW = "b" * 64
+FIXTURE_DIR = Path(__file__).parent / "fixtures"
 
 
 def test_packets_never_cross_top_level_benefit_sections() -> None:
@@ -44,6 +53,63 @@ def test_packets_never_cross_top_level_benefit_sections() -> None:
     assert all("absence-search" in packet.rubric.lower() for packet in packets)
     assert all(
         packet.response_schema["required"] == ["packet_id", "findings"] for packet in packets
+    )
+
+
+def test_compact_fixtures_keep_all_candidates_in_bounded_packets() -> None:
+    old = build_inventory(extract_pdf(FIXTURE_DIR / "mock_old.pdf"))
+    new = build_inventory(extract_pdf(FIXTURE_DIR / "mock_new.pdf"))
+    alignments = tuple(align_inventories(old, new))
+    candidates = tuple(detect_changes(old, new, alignments))
+
+    result = build_packets_with_skips(
+        old,
+        new,
+        alignments,
+        candidates,
+        max_serialized_chars=40_000,
+    )
+
+    packet_candidate_ids = [
+        candidate.finding_id
+        for packet in result.packets
+        for candidate in packet.candidates
+    ]
+    assert len(candidates) == 98
+    assert result.skipped_packets == ()
+    assert len(packet_candidate_ids) == len(set(packet_candidate_ids))
+    assert set(packet_candidate_ids) == {candidate.finding_id for candidate in candidates}
+    assert all(len(packet.model_dump_json()) <= 40_000 for packet in result.packets)
+    assert all(
+        len(build_request_body(packet, "vendor/model")["messages"][1]["content"]) <= 40_000
+        for packet in result.packets
+    )
+    for packet in result.packets:
+        packet_evidence_ids = {item.evidence_id for item in packet.evidence}
+        for candidate in packet.candidates:
+            assert set(candidate.old_evidence_ids + candidate.new_evidence_ids) <= packet_evidence_ids
+
+
+def test_evidence_only_packets_use_a_smaller_bound() -> None:
+    old = build_inventory(extract_pdf(FIXTURE_DIR / "mock_old.pdf"))
+    new = build_inventory(extract_pdf(FIXTURE_DIR / "mock_new.pdf"))
+    alignments = tuple(align_inventories(old, new))
+    candidates = tuple(detect_changes(old, new, alignments))
+
+    result = build_packets_with_skips(
+        old,
+        new,
+        alignments,
+        candidates,
+        max_serialized_chars=40_000,
+        max_absence_packet_chars=12_000,
+    )
+
+    assert result.skipped_packets == ()
+    assert all(
+        len(build_request_body(packet, "vendor/model")["messages"][1]["content"])
+        <= (12_000 if not packet.candidates else 40_000)
+        for packet in result.packets
     )
 
 
@@ -195,6 +261,22 @@ def test_malformed_response_repair_packet_is_bounded_and_keeps_context() -> None
     assert repair_packet.evidence == packet.evidence
     assert repair_packet.response_schema == packet.response_schema
     assert batch.complete is False
+
+
+def test_assessment_logs_safe_packet_progress(caplog) -> None:
+    old, new, alignments, candidates = comparison_fixture()
+    packets = build_packets(old, new, alignments[:1], candidates[:1])
+    packet = packets[0]
+
+    caplog.set_level("INFO", logger="benefits_compare.assess")
+    assess_packets(packets, FakeRunner([complete_result(packet, ())]))
+
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert f"packet_id={packet.packet_id}" in messages
+    assert "LLM packet started" in messages
+    assert "LLM packet completed" in messages
+    assert "serialized_chars=" in messages
+    assert "packet content" not in messages
 
 
 def test_skipped_packets_make_assessment_batch_incomplete() -> None:
@@ -368,6 +450,39 @@ def test_invalid_inner_schema_gets_one_repair_attempt() -> None:
     assert batch.complete is True
     assert batch.packets[0].packet_id == packet.packet_id
     assert batch.findings[0].model_packet_ids == (packet.packet_id,)
+    assert batch.packets[0].warnings == ("schema_repair_attempted",)
+
+
+@pytest.mark.parametrize("error_code", ["openrouter_malformed_response", "openrouter_schema_invalid"])
+def test_openrouter_output_failures_get_one_repair_attempt(error_code: str) -> None:
+    old, new, alignments, candidates = comparison_fixture()
+    packets = build_packets(old, new, alignments[:1], candidates[:1])
+    packet = packets[0]
+    repaired_finding = assessed(candidates[0], packet.packet_id)
+    initial = PacketResult(
+        packet_id=packet.packet_id,
+        complete=False,
+        findings=(),
+        error_code=error_code,
+        session_id="session-1",
+        stats={},
+    )
+    repaired = PacketResult(
+        packet_id=packet.packet_id,
+        complete=True,
+        findings=(repaired_finding,),
+        error_code=None,
+        session_id="session-2",
+        stats={},
+    )
+
+    runner = FakeRunner([initial, repaired])
+    batch = assess_packets(packets, runner)
+
+    assert len(runner.calls) == 2
+    assert "validation errors" in runner.calls[1].rubric.lower()
+    assert error_code in runner.calls[1].rubric
+    assert batch.complete is True
     assert batch.packets[0].warnings == ("schema_repair_attempted",)
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -52,6 +53,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         output=str(Path(arguments.output).expanduser()),
         classification=DataClassification(arguments.data_classification),
         model=model,
+    )
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     runner = build_runner(settings)
     try:
